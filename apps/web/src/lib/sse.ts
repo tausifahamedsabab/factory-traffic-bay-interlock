@@ -33,6 +33,7 @@ const DEFAULT_STALE_AFTER_MS = 30_000;
 const WATCHDOG_INTERVAL_MS = 5_000;
 const NAMED_EVENTS = [
   'system.connected',
+  'system.heartbeat',
   'system.resync_required',
   'junction.created',
   'junction.updated',
@@ -77,6 +78,7 @@ export class RealtimeSseClient {
   private readonly seenEventOrder: string[] = [];
   private watchdogTimer: number | null = null;
   private lastSeenAt = 0;
+  private currentHandler: ((evt: MessageEvent) => void) | null = null;
 
   constructor(options: RealtimeSseClientOptions = {}) {
     this.eventSourceFactory = options.eventSourceFactory ?? ((url) => new EventSource(url));
@@ -117,13 +119,14 @@ export class RealtimeSseClient {
     this.startWatchdog();
 
     source.onopen = () => {
+      if (this.source !== source) return; // stale source from a previous cycle
       this.lastSeenAt = this.nowFn();
       this.reconnectDelayMs = 1000;
       this.setStatus('CONNECTED');
     };
 
     source.onerror = () => {
-      if (this.manuallyClosed) return;
+      if (this.manuallyClosed || this.source !== source) return;
       this.setStatus('RECONNECTING');
       // Force a clean reconnect. Some environments keep EventSource in a half-open
       // state after server loss (proxy/network hang), which would otherwise leave
@@ -135,9 +138,22 @@ export class RealtimeSseClient {
     };
 
     const handler = (evt: MessageEvent) => {
+      if (this.source !== source) return; // ignore frames from a stale source
       try {
         const data = JSON.parse(evt.data) as SseEnvelope;
         this.lastSeenAt = this.nowFn();
+
+        // Heartbeats are liveness proofs only: they refresh the watchdog and
+        // confirm CONNECTED, but are not domain events. They must not be
+        // forwarded to listeners, must not update the last-event timestamp
+        // shown for real data, and must not become the Last-Event-ID used
+        // for replay (heartbeat ids are not in the server replay buffer).
+        if (data?.event_type === 'system.heartbeat') {
+          this.reconnectDelayMs = 1000;
+          this.setStatus('CONNECTED');
+          return;
+        }
+
         const eventId = data?.event_id || evt.lastEventId;
         if (eventId) {
           if (this.seenEventIds.has(eventId)) return;
@@ -149,6 +165,7 @@ export class RealtimeSseClient {
         // Ignore malformed frames; the next snapshot/resync will recover state.
       }
     };
+    this.currentHandler = handler;
 
     for (const name of NAMED_EVENTS) source.addEventListener(name, handler as EventListener);
     source.onmessage = (evt) => handler(evt);
@@ -194,10 +211,17 @@ export class RealtimeSseClient {
   private cleanupSource() {
     this.stopWatchdog();
     if (this.source) {
-      this.source.onopen = null;
-      this.source.onerror = null;
-      this.source.onmessage = null;
-      this.source.close();
+      const stale = this.source;
+      stale.onopen = null;
+      stale.onerror = null;
+      stale.onmessage = null;
+      if (this.currentHandler) {
+        for (const name of NAMED_EVENTS) {
+          try { stale.removeEventListener(name, this.currentHandler as EventListener); } catch { /* ignore */ }
+        }
+      }
+      this.currentHandler = null;
+      stale.close();
       this.source = null;
     }
   }
@@ -225,6 +249,8 @@ export class RealtimeSseClient {
 
   getStatus() { return this.status; }
   getLastEventId() { return this.lastEventId; }
+  /** Epoch ms of the last SSE frame (real event or heartbeat); null before first frame. */
+  getLastFrameAt(): number | null { return this.lastSeenAt || null; }
 
   private setStatus(status: SseConnectionStatus) {
     if (this.status === status) return;

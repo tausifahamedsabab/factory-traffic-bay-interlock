@@ -28,14 +28,12 @@ function setup() {
 }
 
 describe('Safety invariants suite', () => {
-  it('conflicting greens are rejected by invariant (actual model: cross-axis conflicts)', () => {
-    // Domain model allows same-axis parallel (N/S together, E/W together) and forbids cross-axis conflicts.
-    expect(() => assertNoConflictingGreenSignals({ NORTH: 'GREEN', SOUTH: 'GREEN', EAST: 'ALL_RED', WEST: 'ALL_RED' })).not.toThrow();
-    expect(() => assertNoConflictingGreenSignals({ NORTH: 'ALL_RED', SOUTH: 'ALL_RED', EAST: 'GREEN', WEST: 'GREEN' })).not.toThrow();
-    expect(() => assertNoConflictingGreenSignals({ NORTH: 'GREEN', SOUTH: 'ALL_RED', EAST: 'GREEN', WEST: 'ALL_RED' })).toThrow();
-    expect(() => assertNoConflictingGreenSignals({ NORTH: 'GREEN', SOUTH: 'ALL_RED', EAST: 'ALL_RED', WEST: 'GREEN' })).toThrow();
-    expect(() => assertNoConflictingGreenSignals({ NORTH: 'ALL_RED', SOUTH: 'GREEN', EAST: 'GREEN', WEST: 'ALL_RED' })).toThrow();
-    expect(() => assertNoConflictingGreenSignals({ NORTH: 'ALL_RED', SOUTH: 'GREEN', EAST: 'ALL_RED', WEST: 'GREEN' })).toThrow();
+  it('conflicting greens are rejected by invariant (assessment pairs: NORTH+SOUTH, EAST+WEST)', () => {
+    expect(() => assertNoConflictingGreenSignals({ NORTH: 'GREEN', SOUTH: 'GREEN', EAST: 'ALL_RED', WEST: 'ALL_RED' })).toThrow();
+    expect(() => assertNoConflictingGreenSignals({ NORTH: 'ALL_RED', SOUTH: 'ALL_RED', EAST: 'GREEN', WEST: 'GREEN' })).toThrow();
+    expect(() => assertNoConflictingGreenSignals({ NORTH: 'GREEN', SOUTH: 'ALL_RED', EAST: 'ALL_RED', WEST: 'ALL_RED' })).not.toThrow();
+    expect(() => assertNoConflictingGreenSignals({ NORTH: 'ALL_RED', SOUTH: 'ALL_RED', EAST: 'GREEN', WEST: 'ALL_RED' })).not.toThrow();
+    expect(() => assertNoConflictingGreenSignals({ NORTH: 'YELLOW', SOUTH: 'GREEN', EAST: 'ALL_RED', WEST: 'ALL_RED' })).not.toThrow();
   });
 
   it('GREEN change requires GREEN->YELLOW->ALL_RED->GREEN and respects deadlines', () => {

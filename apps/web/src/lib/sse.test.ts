@@ -192,6 +192,78 @@ describe('RealtimeSseClient', () => {
     expect(client.getStatus()).toBe('CONNECTED');
   });
 
+  it('treats system.heartbeat as liveness without forwarding it or recording its id', () => {
+    const { client, advance } = setupClient({ staleAfterMs: 30_000 });
+    const received: string[] = [];
+    client.onEvent((event) => received.push(event.event_type));
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+    first.emit('junction.updated', makeEnvelope('real-1'), 'real-1');
+
+    advance(20_000);
+    first.emit('system.heartbeat', makeEnvelope('hb-1', 'system.heartbeat'), 'hb-1');
+    advance(20_000); // 40s since real event, but heartbeat refreshed liveness
+    expect(client.getStatus()).toBe('CONNECTED');
+    expect(received).toEqual(['junction.updated']); // heartbeat not forwarded
+    expect(client.getLastEventId()).toBe('real-1'); // heartbeat id not used for replay
+    expect(client.getLastFrameAt()).not.toBeNull();
+  });
+
+  it('detects a silently dead connection (no error event) via the watchdog and reconnects once', () => {
+    const { client, advance, runTimeouts } = setupClient({ staleAfterMs: 10_000 });
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+    first.emit('system.connected', makeEnvelope('conn-1', 'system.connected'), 'conn-1');
+
+    // Server vanishes without an explicit close/error reaching the client.
+    advance(11_000);
+    expect(client.getStatus()).toBe('RECONNECTING');
+    expect(first.readyState).toBe(2);
+
+    runTimeouts();
+    expect(FakeEventSource.instances).toHaveLength(2);
+    const second = FakeEventSource.instances[1];
+    second.emitOpen();
+    second.emit('system.connected', makeEnvelope('conn-2', 'system.connected'), 'conn-2');
+    expect(client.getStatus()).toBe('CONNECTED');
+  });
+
+  it('does not create duplicate reconnect timers or sources on repeated errors', () => {
+    const { client, runTimeouts } = setupClient();
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+
+    first.emitError(0);
+    first.emitError(0); // handlers already cleaned up; must be a no-op
+    client.connect(); // manual connect while reconnect pending must not duplicate
+    runTimeouts();
+
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it('cleanup on disconnect stops timers/listeners and prevents later reconnects', () => {
+    const { client, advance, runTimeouts } = setupClient({ staleAfterMs: 10_000 });
+    const received: string[] = [];
+    client.onEvent((event) => received.push(event.event_type));
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+
+    first.emitError(0); // reconnect pending
+    client.disconnect();
+    expect(client.getStatus()).toBe('DISCONNECTED');
+
+    advance(60_000);
+    runTimeouts();
+    expect(FakeEventSource.instances).toHaveLength(1); // no reconnect after disposal
+
+    first.emit('junction.updated', makeEnvelope('late-1'), 'late-1');
+    expect(received).toEqual([]); // listeners removed
+  });
+
   it('does not mark stale while recent events are arriving', () => {
     const { client, advance } = setupClient({ staleAfterMs: 30_000 });
     client.connect();

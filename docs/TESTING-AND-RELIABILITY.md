@@ -24,7 +24,7 @@ npm run stress:telemetry -w apps/api -- --base http://localhost:4000 --junction 
 ```
 
 ## Safety invariant checklist (covered by tests)
-- Conflicting greens rejected (N/S, E/W, and cross-conflicts) — domain invariant tests.
+- Conflicting greens rejected (assessment pairs NORTH+SOUTH and EAST+WEST) - domain invariant + service-level tests (`safety-invariants.test.ts`, `assessment-conflict-rules.test.ts`) covering manual/signal-change, emergency, concurrent, ACK, clearance, and multi-junction isolation paths.
 - GREEN change requires `GREEN -> YELLOW -> ALL_RED -> GREEN` — state machine/invariant tests.
 - YELLOW/ALL_RED deadlines respected (5s/2s) — state machine tests.
 - Duplicate telemetry does not double-apply queue — telemetry + concurrency tests.

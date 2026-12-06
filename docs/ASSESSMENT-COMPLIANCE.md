@@ -5,7 +5,7 @@ Status legend: **PASS** = implemented with evidence; **PARTIAL** = implemented b
 | Requirement | Implementation location | Verification evidence | Status |
 |---|---|---|---|
 | Safe signal transitions (`GREEN->YELLOW->ALL_RED->GREEN`, 5s/2s) | `apps/api/src/domain/state-machine/*`, `junction-transition.ts` | `signal-state-machine.test.ts`, `junction.service.test.ts`, reliability suite | PASS |
-| Conflicting GREEN prevention | `apps/api/src/domain/safety/safety-invariants.ts` | `safety-invariants.test.ts`, reliability suite | PASS (cross-axis model as implemented) |
+| Conflicting GREEN prevention | `apps/api/src/domain/safety/safety-invariants.ts` | `safety-invariants.test.ts`, reliability suite | PASS (assessment pairs NORTH+SOUTH / EAST+WEST enforced in domain/service layer) |
 | Vehicle priority (Emergency>Truck>Forklift>Employee) | `apps/api/src/application/services/telemetry.service.ts`, `domain/scheduler/traffic-scheduler.ts` | scheduler/telemetry tests | PASS |
 | Emergency preemption | `apps/api/src/application/services/junction-scheduler.service.ts` | `junction-scheduler.service.test.ts`, reliability suite | PASS |
 | Telemetry validation | `apps/api/src/routes/telemetry.schemas.ts`, `telemetry.routes.ts` | telemetry service tests + API validation | PASS |

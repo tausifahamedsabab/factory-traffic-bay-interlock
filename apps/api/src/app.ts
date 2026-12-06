@@ -71,6 +71,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     options.controllerService ??
     new ControllerService(junctionRepository, controllerCommandRepository, auditLogRepository, adapter, lock, undefined, {
       eventBus,
+      getActiveGreenDirection: (junctionId) => schedulerRepository.getState(junctionId)?.activeDirection ?? null,
       onAckConfirmed: async ({ junctionId, phase, direction, at }) => {
         // Update scheduler state on GREEN confirmation, then advance timed phases when due.
         await schedulerService.onControllerPhaseConfirmed(junctionId, phase, direction, at);

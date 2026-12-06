@@ -19,28 +19,79 @@ export interface ConflictRule {
   right: VehicleDirection;
 }
 
+/**
+ * Authoritative assessment conflict pairs:
+ * - NORTH and SOUTH must never be GREEN simultaneously.
+ * - EAST and WEST must never be GREEN simultaneously.
+ *
+ * Architectural note: the persisted junction model stores a single phase
+ * (GREEN/YELLOW/ALL_RED) plus a single scheduler active/requested direction,
+ * so simultaneous directional greens cannot be represented as actual state.
+ * This directional-map invariant is nevertheless enforced at every
+ * command-generation / ACK-application boundary (see ControllerService and
+ * JunctionService) so no caller can propose or confirm a conflicting pair.
+ */
 export const DEFAULT_CONFLICT_RULES: readonly ConflictRule[] = [
-  { left: 'NORTH', right: 'EAST' },
-  { left: 'NORTH', right: 'WEST' },
-  { left: 'SOUTH', right: 'EAST' },
-  { left: 'SOUTH', right: 'WEST' },
+  { left: 'NORTH', right: 'SOUTH' },
+  { left: 'EAST', right: 'WEST' },
 ];
+
+export function findConflictingGreenPair(
+  signals: DirectionSignalMap,
+  conflictRules: readonly ConflictRule[] = DEFAULT_CONFLICT_RULES,
+): ConflictRule | null {
+  for (const rule of conflictRules) {
+    if (signals[rule.left] === 'GREEN' && signals[rule.right] === 'GREEN') {
+      return rule;
+    }
+  }
+  return null;
+}
+
+export function isConflictingGreenPair(
+  left: VehicleDirection,
+  right: VehicleDirection,
+  conflictRules: readonly ConflictRule[] = DEFAULT_CONFLICT_RULES,
+): boolean {
+  return conflictRules.some(
+    (rule) =>
+      (rule.left === left && rule.right === right) ||
+      (rule.left === right && rule.right === left),
+  );
+}
 
 export function assertNoConflictingGreenSignals(
   signals: DirectionSignalMap,
   conflictRules: readonly ConflictRule[] = DEFAULT_CONFLICT_RULES,
 ): void {
-  for (const rule of conflictRules) {
-    const left = signals[rule.left];
-    const right = signals[rule.right];
-    if (left === 'GREEN' && right === 'GREEN') {
-      throw new DomainError(
-        'CONFLICTING_GREEN_SIGNAL',
-        `Conflicting green signals detected: ${rule.left} and ${rule.right} cannot be GREEN at the same time.`,
-        { left: rule.left, right: rule.right, signals },
-      );
-    }
+  const rule = findConflictingGreenPair(signals, conflictRules);
+  if (rule) {
+    throw new DomainError(
+      'CONFLICTING_GREEN_SIGNAL',
+      `Conflicting green signals detected: ${rule.left} and ${rule.right} cannot be GREEN at the same time.`,
+      { left: rule.left, right: rule.right, signals },
+    );
   }
+}
+
+/**
+ * Validate a proposed directional GREEN against a currently-green direction.
+ * Same-direction proposals and unrelated directions are allowed; a proposal
+ * whose pair conflicts with the currently-green direction is rejected.
+ * Callers must only pass a currently-green direction when the junction's
+ * confirmed actual phase is GREEN (a direction being cleared through
+ * YELLOW/ALL_RED is no longer simultaneously green).
+ */
+export function assertProposedGreenDirectionIsSafe(
+  currentlyGreenDirection: VehicleDirection | null,
+  proposedGreenDirection: VehicleDirection | null,
+): void {
+  if (!currentlyGreenDirection || !proposedGreenDirection) return;
+  if (currentlyGreenDirection === proposedGreenDirection) return;
+  assertNoConflictingGreenSignals({
+    [currentlyGreenDirection]: 'GREEN',
+    [proposedGreenDirection]: 'GREEN',
+  });
 }
 
 export function assertValidSignalPhase(value: string): asserts value is SignalPhase {

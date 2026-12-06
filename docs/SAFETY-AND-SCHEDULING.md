@@ -7,10 +7,26 @@ Mandatory sequence: `GREEN -> YELLOW -> ALL_RED -> GREEN`.
 - Transition advancement is deadline-based (no blocking sleeps).
 
 ## Movement conflict rules (implemented)
-Domain invariant blocks cross-axis conflicting greens:
-- NORTH conflicts with EAST/WEST
-- SOUTH conflicts with EAST/WEST
-Same-axis parallel movements (NORTH+SOUTH, EAST+WEST) are allowed by current implementation/tests.
+Domain invariant blocks the assessment conflicting-green pairs:
+- NORTH and SOUTH must never be GREEN simultaneously.
+- EAST and WEST must never be GREEN simultaneously.
+
+Violations raise `CONFLICTING_GREEN_SIGNAL`. Enforcement lives in the backend
+domain/service layer: `assertNoConflictingGreenSignals` validates directional
+signal maps, `JunctionService.requestSignalChange` validates caller-proposed
+maps, and `ControllerService` re-validates every directional GREEN at command
+generation and again before a controller ACK may confirm actual state. An
+unsafe ACK is rejected (command finalised NACKED with outcome
+`CONFLICTING_GREEN_SIGNAL`, controller `DEGRADED`, audit
+`CONTROLLER_ACK_REJECTED`) and the last confirmed actual state is preserved;
+NACK/OFFLINE/timeout/stale ACKs likewise never update actual state.
+
+Architectural note: the persisted model stores a single junction phase plus a
+single scheduler active direction, so simultaneous directional greens cannot
+be represented as actual state. Direction switches always clear the previous
+green through `GREEN -> YELLOW (5s) -> ALL_RED (2s) -> GREEN`; the directional
+invariant is defence-in-depth for any multi-direction proposal. Startup
+recovery never re-dispatches commands and never updates actual state.
 
 ## Vehicle priority / scheduler
 Priority weights:

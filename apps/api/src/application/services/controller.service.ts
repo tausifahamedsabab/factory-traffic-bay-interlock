@@ -9,6 +9,11 @@ import { JunctionRepository } from '../../infrastructure/repositories/junction.r
 import { ControllerCommandRepository, type ControllerCommandRecord } from '../../infrastructure/repositories/controller-command.repository.js';
 import type { ControllerAdapter } from '../../infrastructure/controller/controller-adapter.js';
 import type { RealtimeEventBus, RealtimeEventType } from '../../realtime/event-bus.js';
+import {
+  findConflictingGreenPair,
+  type ConflictRule,
+  type DirectionSignalMap,
+} from '../../domain/safety/safety-invariants.js';
 import { JunctionLock } from './junction-lock.js';
 
 export interface Timer {
@@ -60,10 +65,24 @@ export interface PendingCommandRecoveryReport {
   rearmed: Array<{ commandId: string; junctionId: string; remainingMs: number }>;
 }
 
+export interface ControllerServiceOptions {
+  timeoutMs?: number;
+  onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void;
+  eventBus?: RealtimeEventBus;
+  /**
+   * Returns the direction currently served GREEN by the scheduler, used to
+   * validate proposed directional GREENs against the assessment conflict
+   * pairs (NORTH/SOUTH, EAST/WEST). When absent, only the proposed
+   * direction itself is validated (still safe in the single-phase model).
+   */
+  getActiveGreenDirection?: (junctionId: string) => VehicleDirection | null;
+}
+
 export class ControllerService {
   private readonly timeoutMs: number;
   private readonly onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void;
   private readonly eventBus?: RealtimeEventBus;
+  private readonly getActiveGreenDirection?: (junctionId: string) => VehicleDirection | null;
   /** Command ids with an in-process timeout already scheduled (prevents duplicate recovery timers). */
   private readonly scheduledTimeouts = new Set<string>();
 
@@ -74,11 +93,51 @@ export class ControllerService {
     private readonly adapter: ControllerAdapter,
     private readonly lock: JunctionLock,
     private readonly timer: Timer = realTimer,
-    options?: { timeoutMs?: number; onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void; eventBus?: RealtimeEventBus },
+    options?: ControllerServiceOptions,
   ) {
     this.timeoutMs = options?.timeoutMs ?? 5000;
     this.onAckConfirmed = options?.onAckConfirmed;
     this.eventBus = options?.eventBus;
+    this.getActiveGreenDirection = options?.getActiveGreenDirection;
+  }
+
+  /**
+   * Assessment conflict check for a proposed GREEN.
+   * Builds the simultaneous-green map from the proposed direction plus the
+   * currently confirmed green direction (only when actual state is GREEN;
+   * during YELLOW/ALL_RED clearance the old green no longer exists, so a
+   * sequential GREEN for the next direction remains valid).
+   */
+  private findGreenConflict(
+    junction: Junction,
+    phase: SignalPhase,
+    proposedDirection: VehicleDirection | null,
+    extraDirection?: VehicleDirection | null,
+  ): ConflictRule | null {
+    if (phase !== 'GREEN') return null;
+    const signals: DirectionSignalMap = {};
+    if (junction.actualState === 'GREEN' && this.getActiveGreenDirection) {
+      const active = this.getActiveGreenDirection(junction.id);
+      if (active) signals[active] = 'GREEN';
+    }
+    if (proposedDirection) signals[proposedDirection] = 'GREEN';
+    if (extraDirection) signals[extraDirection] = 'GREEN';
+    return findConflictingGreenPair(signals);
+  }
+
+  private assertGreenCommandSafe(
+    junction: Junction,
+    phase: SignalPhase,
+    proposedDirection: VehicleDirection | null,
+  ): void {
+    const conflict = this.findGreenConflict(junction, phase, proposedDirection);
+    if (conflict) {
+      throw new DomainError(
+        'CONFLICTING_GREEN_SIGNAL',
+        `Conflicting green signals detected: ${conflict.left} and ${conflict.right} cannot be GREEN at the same time.`,
+        { junctionId: junction.id, left: conflict.left, right: conflict.right, requestedPhase: phase, requestedDirection: proposedDirection },
+      );
+    }
   }
 
   async issuePhaseCommand(input: IssueCommandInput, now: Date = new Date()): Promise<CommandProcessResult> {
@@ -96,6 +155,10 @@ export class ControllerService {
       if (pending) {
         throw new DomainError('TRANSITION_IN_PROGRESS', `Junction ${junction.id} already has pending controller command ${pending.id}.`, { junctionId: junction.id, pendingCommandId: pending.id });
       }
+
+      // Safety: never even persist/issue a conflicting directional GREEN
+      // (NORTH+SOUTH or EAST+WEST). Rejection leaves desired/actual untouched.
+      this.assertGreenCommandSafe(junction, input.requestedPhase, input.requestedDirection);
 
       // Persist desired state only (never treat as confirmed actual).
       const updated = this.junctionRepository.updateState(junction.id, {
@@ -227,6 +290,17 @@ export class ControllerService {
           return { command: this.commandRepository.findById(command.id)!, junction: this.requireJunction(input.junctionId), message: 'ACK rejected due to reported/requested mismatch.' };
         }
 
+        // Safety: an ACK must never confirm a conflicting directional GREEN
+        // (NORTH+SOUTH / EAST+WEST) as actual state, even if phases match.
+        const effectiveReportedDirection = input.reportedDirection ?? command.requestedDirection;
+        const ackConflict = this.findGreenConflict(junction, reportedPhase, command.requestedDirection, effectiveReportedDirection);
+        if (ackConflict) {
+          this.commandRepository.markFinal({ id: command.id, status: 'NACKED', outcome: 'CONFLICTING_GREEN_SIGNAL', reason: `Conflicting green signals: ${ackConflict.left} and ${ackConflict.right} cannot be GREEN at the same time.`, reportedPhase, reportedDirection: effectiveReportedDirection, updatedAt: now.toISOString(), ackedAt: now.toISOString() });
+          this.junctionRepository.updateControllerStatus(input.junctionId, 'DEGRADED', now.toISOString());
+          this.auditLogRepository.create({ junctionId: input.junctionId, eventType: 'CONTROLLER_ACK_REJECTED', description: `ACK rejected for command ${command.id}: conflicting green signals ${ackConflict.left}/${ackConflict.right}; actual state preserved.`, metadata: { commandId: command.id, requestedPhase: command.requestedPhase, reportedPhase, requestedDirection: command.requestedDirection, reportedDirection: effectiveReportedDirection, left: ackConflict.left, right: ackConflict.right, preservedActualState: junction.actualState }, createdAt: now.toISOString() });
+          return { command: this.commandRepository.findById(command.id)!, junction: this.requireJunction(input.junctionId), message: 'ACK rejected due to conflicting green signals; actual state preserved.' };
+        }
+
         this.commandRepository.markFinal({ id: command.id, status: 'ACKED', outcome: 'ACK', reason: input.reason ?? null, reportedPhase, reportedDirection: input.reportedDirection ?? command.requestedDirection, updatedAt: now.toISOString(), ackedAt: now.toISOString() });
         // On confirmed timed phase, set deadline for next step progression; on GREEN clear deadlines.
         const transitionStartedAt = now.toISOString();
@@ -340,15 +414,34 @@ export class ControllerService {
 
       // Re-check under the junction lock so a concurrent valid ACK cannot be
       // overwritten by a stale recovery pass.
+      let conflictingPending = false;
       const shouldRearm = await this.lock.runExclusive(command.junctionId, () => {
         const current = this.commandRepository.findById(command.id);
         if (!current || current.status !== 'PENDING') return false;
         const junction = this.junctionRepository.findById(command.junctionId);
+        // Safety: a recovered pending GREEN that conflicts with the currently
+        // confirmed green direction must never be re-armed/applied.
+        if (junction && this.findGreenConflict(junction, current.requestedPhase, current.requestedDirection)) {
+          conflictingPending = true;
+          this.auditLogRepository.create({
+            junctionId: command.junctionId,
+            eventType: 'CONTROLLER_ACK_REJECTED',
+            description: `Recovered pending command ${current.id} conflicts with current green state; not re-armed.`,
+            metadata: { commandId: current.id, requestedPhase: current.requestedPhase, requestedDirection: current.requestedDirection, preservedActualState: junction.actualState },
+            createdAt: now.toISOString(),
+          });
+          return false;
+        }
         if (junction && (junction.controllerStatus === 'ONLINE' || junction.controllerStatus === 'UNKNOWN')) {
           this.junctionRepository.updateControllerStatus(command.junctionId, 'DEGRADED', now.toISOString());
         }
         return true;
       });
+      if (conflictingPending) {
+        const timedOut = await this.processTimeout(command.id, now);
+        if (timedOut?.command.status === 'TIMED_OUT') expiredCommandIds.push(command.id);
+        continue;
+      }
       if (!shouldRearm) continue;
 
       if (this.scheduledTimeouts.has(command.id)) continue;

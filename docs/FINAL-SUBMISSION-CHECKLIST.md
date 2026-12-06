@@ -20,7 +20,7 @@
 | Deterministic scheduling | Deterministic scoring/tie-break (`traffic-scheduler.ts`), tests (`traffic-scheduler.test.ts`, scheduler tests) | PASS | None |
 | Starvation protection | Wait-time/starvation boost in scheduler domain (`traffic-scheduler.ts`) | PASS | No formal long-run fairness benchmark |
 | Safe signal transitions | State machine enforces `GREEN->YELLOW->ALL_RED->GREEN` with deadlines (`apps/api/src/domain/state-machine/*`), tests | PASS | None |
-| Conflicting GREEN prevention | Safety invariants (`apps/api/src/domain/safety/safety-invariants.ts`), tests (`safety-invariants.test.ts`) | PASS | Cross-axis conflict model as implemented/documented |
+| Conflicting GREEN prevention | Safety invariants (`apps/api/src/domain/safety/safety-invariants.ts`), tests (`safety-invariants.test.ts`) | PASS | Assessment pairs NORTH+SOUTH / EAST+WEST enforced as implemented/documented |
 | Emergency preemption | Scheduler emergency path + safe transition sequence (`junction-scheduler.service.ts`), tests (`junction-scheduler.service.test.ts`, `controller-integration.test.ts`) | PASS | GUI visual demo requires manual capture |
 | Manual operator control | Intent-only commands `MANUAL_GREEN_REQUEST` / `RETURN_TO_AUTOMATIC` (`operator.routes/schemas`, `operator-control.service.ts`) | PASS | No authN/authZ |
 | Automatic manual-mode expiry | Persisted expiry + `ManualExpiryWorker` startup recovery + polling (`manual-expiry-worker.ts`, wired in `app.ts`/`server.ts`), tests (`manual-expiry-worker.test.ts`) | PASS | Expiry blocked when unsafe controller/transition in progress (fail-safe by design) |

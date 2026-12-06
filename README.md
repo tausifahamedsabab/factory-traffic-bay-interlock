@@ -64,7 +64,9 @@ flowchart LR
 - **Actual confirmation:** desired state may change before physical confirmation; actual state is confirmed only via valid controller ACK path.
 
 ## Safety Invariants
-- Cross-axis conflicting greens are blocked by domain invariant (`NORTH/EAST/WEST` and `SOUTH/EAST/WEST` conflicts; same-axis N/S and E/W parallel allowed by implemented model).
+- Assessment conflict pairs are blocked by the backend domain invariant: **NORTH + SOUTH** and **EAST + WEST** must never be GREEN simultaneously (`CONFLICTING_GREEN_SIGNAL`).
+- Enforcement is in the backend domain/service layer, not the frontend: `assertNoConflictingGreenSignals` validates directional signal maps, and `ControllerService` re-validates every directional GREEN at command generation and again before a controller ACK can confirm actual state. A conflicting proposal is rejected before anything is persisted; an unsafe ACK is finalised as rejected (controller `DEGRADED`, audit `CONTROLLER_ACK_REJECTED`) with the last confirmed actual state preserved. NACK/OFFLINE/timeout/stale ACKs likewise never update actual state.
+- Architectural assumption: the persisted model stores one junction phase (`GREEN/YELLOW/ALL_RED`) plus a single scheduler active direction, so simultaneous directional greens cannot be represented as actual state. Switching direction always clears the previous green through the mandatory `GREEN -> YELLOW (5s) -> ALL_RED (2s) -> GREEN` sequence; the directional invariant is defence-in-depth for any caller proposing a multi-direction signal map.
 - No transition skipping; timed phases require deadlines.
 - Queue counts cannot go negative (invalid clears rejected).
 - Duplicate/stale telemetry does not corrupt state.
@@ -159,7 +161,7 @@ See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for cov
 
 ## Assumptions / Questions / Requirement Issues
 - **Controller is simulated** (no real PLC/hardware integration). Physical state cannot be known after restart without controller reconciliation.
-- **Signal model:** implementation uses junction phase state (`GREEN/YELLOW/ALL_RED`) plus scheduler direction intent; conflict invariant is cross-axis (N/S parallel allowed, E/W parallel allowed). The prompt text mentioning N/S and E/W never green simultaneously conflicts with the existing implemented/tested model; code/tests were kept consistent with implemented model.
+- **Signal model:** implementation uses junction phase state (`GREEN/YELLOW/ALL_RED`) plus a single scheduler active/requested direction (no independent per-direction signal columns are persisted). The assessment conflict pairs (NORTH+SOUTH, EAST+WEST never simultaneously GREEN) are enforced in the domain/service layer as described under Safety Invariants; dashboard per-direction lamps reflect the single junction phase rather than independent directional signals.
 - **Emergency mode visibility:** scheduler emergency state is internal; dashboard shows mode/desired/actual/controller/queues and SSE-driven refreshes.
 - **Manual expiry enforcement:** expiry deadlines are persisted; `ManualExpiryWorker` runs once on startup and polls periodically (`MANUAL_EXPIRY_POLL_MS`, default 5000ms). Unsafe controller states block automatic return-to-AUTO and remain fail-safe.
 - **SSE durability:** best-effort replay from bounded in-memory buffer only; `system.resync_required` triggers snapshot refetch.

@@ -69,9 +69,9 @@ When scores are otherwise equal, candidates are ordered by:
 
 ## Direction / conflict handling
 - The scheduler evaluates all four directions (`NORTH/SOUTH/EAST/WEST`).
-- Existing safety invariants define conflicting green pairs (NORTH conflicts with EAST/WEST; SOUTH conflicts with EAST/WEST). NORTH-SOUTH and EAST-WEST are not listed as conflicting by the current invariant rules.
-- **Current implementation (safe simplification):** the scheduler selects a single active direction to receive GREEN at a time and stores it in `junction_scheduler_state`. It never activates conflicting greens and never bypasses the state machine.
-- Compatible-movement-group optimization (e.g. serving NORTH and SOUTH simultaneously) is not implemented in this milestone; it can be added later on top of the same safety checks.
+- Safety invariants define the assessment conflicting green pairs: NORTH+SOUTH and EAST+WEST must never be GREEN simultaneously (`CONFLICTING_GREEN_SIGNAL`).
+- **Current implementation (safe simplification):** the scheduler selects a single active direction to receive GREEN at a time and stores it in `junction_scheduler_state`. It never activates conflicting greens and never bypasses the state machine. `ControllerService` additionally validates every dispatched directional GREEN (and every ACK that would confirm one) against the currently confirmed green direction.
+- Serving two directions simultaneously is not implemented; the single active direction model is retained.
 
 ## Emergency preemption lifecycle
 

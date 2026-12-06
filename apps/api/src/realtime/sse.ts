@@ -34,9 +34,10 @@ function makeEvent(event_type: RealtimeEventType, junction_id: string | null, da
   };
 }
 
-function writeComment(res: Response, comment: string): void {
-  res.write(`: ${comment}\n\n`);
-}
+// Heartbeats are sent as named `system.heartbeat` events (not SSE comments):
+// browser EventSource never surfaces comments to JS, so a comment heartbeat
+// cannot prove liveness to the client watchdog and would cause false stale
+// disconnects on an idle-but-healthy connection.
 
 export interface SseManagerOptions {
   heartbeatMs?: number;
@@ -84,7 +85,7 @@ export function createSseRouter(bus: RealtimeEventBus, options: SseManagerOption
     for (const client of clients) {
       if (client.closed) continue;
       try {
-        writeComment(client.res, `heartbeat ${new Date().toISOString()}`);
+        writeSse(client.res, makeEvent('system.heartbeat', null, { clientId: client.id }));
       } catch {
         removeClient(client);
       }
