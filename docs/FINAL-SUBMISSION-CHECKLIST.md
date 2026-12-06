@@ -1,0 +1,83 @@
+﻿# Final Submission Checklist (Evidence-Based)
+
+**Project:** Factory Traffic & Bay Interlock System  
+**Repo:** https://github.com/tausifahamedsabab/factory-traffic-bay-interlock  
+**Audited commit:** `7a8666fd34cb11a8314a4b622f861ea24f545e34` (`main` = `origin/main`)  
+**Audit date:** 2026-12-06 (local environment)  
+**Note:** Original assessment PDF/document was not found in the repository; audit based on explicit requirements provided for final audit + repository evidence.
+
+## Assessment Requirement Compliance
+
+| Requirement | Implementation evidence (file/API/test) | Status | Remaining action |
+|---|---|---|---|
+| Event-driven backend | Telemetry ingestion endpoint `POST /api/telemetry/events` (`apps/api/src/routes/telemetry.routes.ts`), service orchestration (`apps/api/src/application/services/telemetry.service.ts`, `junction-scheduler.service.ts`), SSE events (`apps/api/src/realtime/*`) | PASS | None |
+| Per-junction concurrency and isolation | `JunctionLock` (`apps/api/src/application/services/junction-lock.ts`) used by scheduler/controller/operator/expiry; multi-junction isolation tests (`apps/api/src/reliability/multi-junction-isolation.test.ts`) | PASS | None |
+| Database persistence | SQLite + schema (`apps/api/src/infrastructure/database/sqlite.ts`), repositories under `apps/api/src/infrastructure/repositories/*`) | PASS | None |
+| Telemetry validation and idempotency | Zod schema (`apps/api/src/routes/telemetry.schemas.ts`), dedupe by `event_id` + UNIQUE/tx handling (`telemetry.service.ts`, `telemetry.repository.ts`), tests (`telemetry.service.test.ts`) | PASS | None |
+| Sequence handling | Per-(junction,vehicle) sequence state (`vehicle_sequence_state`), stale/duplicate sequence rejection, gap flagging (`telemetry.service.ts`), tests | PASS | Forward gaps accepted+flagged (documented) |
+| Vehicle priority | Priority mapping/scheduler domain (`apps/api/src/domain/scheduler/traffic-scheduler.ts`, telemetry queue priority) | PASS | None |
+| Deterministic scheduling | Deterministic scoring/tie-break (`traffic-scheduler.ts`), tests (`traffic-scheduler.test.ts`, scheduler tests) | PASS | None |
+| Starvation protection | Wait-time/starvation boost in scheduler domain (`traffic-scheduler.ts`) | PASS | No formal long-run fairness benchmark |
+| Safe signal transitions | State machine enforces `GREEN->YELLOW->ALL_RED->GREEN` with deadlines (`apps/api/src/domain/state-machine/*`), tests | PASS | None |
+| Conflicting GREEN prevention | Safety invariants (`apps/api/src/domain/safety/safety-invariants.ts`), tests (`safety-invariants.test.ts`) | PASS | Cross-axis conflict model as implemented/documented |
+| Emergency preemption | Scheduler emergency path + safe transition sequence (`junction-scheduler.service.ts`), tests (`junction-scheduler.service.test.ts`, `controller-integration.test.ts`) | PASS | GUI visual demo requires manual capture |
+| Manual operator control | Intent-only commands `MANUAL_GREEN_REQUEST` / `RETURN_TO_AUTOMATIC` (`operator.routes/schemas`, `operator-control.service.ts`) | PASS | No authN/authZ |
+| Automatic manual-mode expiry | Persisted expiry + `ManualExpiryWorker` startup recovery + polling (`manual-expiry-worker.ts`, wired in `app.ts`/`server.ts`), tests (`manual-expiry-worker.test.ts`) | PASS | Expiry blocked when unsafe controller/transition in progress (fail-safe by design) |
+| Controller ACK/NACK/OFFLINE/TIMEOUT | `controller.service.ts`, adapter (`controller-adapter.ts`), routes (`controller.routes.ts`), tests (`controller.service.test.ts`, `controller.recovery.test.ts`) | PASS | Simulated adapter only |
+| Desired vs actual separation | Desired persisted on command dispatch; actual updated only on valid ACK (`controller.service.ts`, scheduler integration) | PASS | None |
+| Delayed and duplicate ACK handling | `DELAYED_ACK` scheduling + duplicate/late/non-pending ignored (`controller.service.ts`), tests | PASS | None |
+| Crash recovery | SQLite persistence + startup worker recovery for expired manual overrides; no blind physical-state assumption (`manual-expiry-worker.ts`, docs) | PARTIAL | No automatic physical controller reconciliation after restart (intentional fail-safe) |
+| Multi-junction management | Junction create/list/detail APIs (`junctions.routes.ts`), per-junction lock/state isolation | PASS | GUI multi-junction screenshot not captured |
+| Audit history | `audit_logs` persistence + history endpoint (`/api/junctions/:id/history`) + tests/usage in services | PASS | None |
+| SSE real-time updates | In-memory event bus + SSE endpoint `/api/events/stream` (`realtime/event-bus.ts`, `realtime/sse.ts`), tests (`sse.test.ts`) | PASS | Replay buffer is in-memory/bounded (not durable) |
+| Frontend operational dashboard | React dashboard (`apps/web/src/App.tsx`) with junctions, queues, telemetry, operator controls, controller status, audit history, SSE client | PARTIAL | Real browser screenshots not captured in this audit; no Playwright E2E |
+| Stress and concurrency testing | Vitest concurrency/reliability tests (`reliability/concurrency.stress.test.ts`, `multi-junction-isolation.test.ts`, `safety-invariants.suite.test.ts`) + stress runner (`apps/api/scripts/stress-telemetry.mjs`) | PASS | No formal p95 latency benchmark artifact |
+
+## Documentation / Submission Checks
+
+| Item | Evidence | Status | Remaining action |
+|---|---|---|---|
+| README required sections present | `README.md` headings include Architecture & Concurrency Strategy, Scheduling & State Machine, Crash Recovery Protocol, Assumptions/Questions/Requirement Issues, Implementation Status & Next Steps, AI/Tool Usage | PASS | Minor: duplicate "Controller integration note" section near end (non-blocking) |
+| README links/files exist | `docs/API.md`, `.env.example`, `docs/TESTING-AND-RELIABILITY.md`, `docs/screenshots/README.md` resolve | PASS | None |
+| Docs present | `docs/` contains API/architecture/safety/controller/scheduler/testing/review docs | PASS | None |
+| Screenshot gallery/images | `docs/screenshots/README.md` exists; no PNG/JPG screenshots present | FAIL (missing evidence) | Capture real screenshots manually and commit them |
+| GUI browser demo evidence | No automated browser run/screenshots in this environment | NOT DEMONSTRATED | Capture screenshots / manual GUI walkthrough |
+
+## Clean-clone reproducibility (GitHub `main`)
+
+Performed in: `E:\Temp\opencode\final-audit-clone2` (fresh clone)
+
+| Check | Command | Result |
+|---|---|---|
+| Clone | `git clone https://github.com/tausifahamedsabab/factory-traffic-bay-interlock.git` | PASS (commit `7a8666f`) |
+| Install | `npm ci --ignore-scripts` | PASS (lockfile synced). `npm install` with native build scripts may require local C++ build tools for `better-sqlite3` on some Windows setups (environment prerequisite). |
+| API typecheck | `npm run typecheck -w apps/api` | PASS |
+| API build | `npm run build -w apps/api` | PASS |
+| API tests | `npm run test -w apps/api` | PASS (16 files, 94 tests) |
+| Web typecheck | `npm run typecheck -w apps/web` | PASS |
+| Web build | `npm run build -w apps/web` | PASS |
+
+## Security / hygiene
+
+| Check | Result | Notes |
+|---|---|---|
+| `.env` secrets tracked | PASS | No tracked `.env`; `.env.example` present |
+| Secret keywords in tracked source/docs/config | PASS | No `API_KEY/SECRET/PASSWORD/TOKEN` matches found by `git grep` in tracked ts/tsx/md/json/yml/yaml |
+| SQLite DB/log/temp/node_modules/dist tracked | PASS | `.gitignore` covers them; no tracked matches |
+| Hardcoded machine-specific paths | PASS (spot check) | No obvious user-path hardcoding found in tracked source/docs |
+| Unrelated untracked user files | PRESENT (preserved) | `apps/web/components.json`, `apps/web/src/components/*`, `apps/web/src/lib/utils.ts` (not deleted) |
+
+## Final verdict
+**READY WITH DOCUMENTED LIMITATIONS**
+
+### Blockers / remaining manual actions
+1. Capture real GUI screenshots from running app (Windows Snipping Tool) using `docs/screenshots/README.md` checklist; commit images.
+2. Perform/record a manual browser GUI smoke walkthrough (SSE live updates, manual controls, emergency/ACK flow) if assessors require visual proof.
+3. Optional: remove duplicate "Controller integration note" section in README.
+
+### Non-blocking documented limitations
+- Simulated controller adapter (no real PLC/hardware certification/integration).
+- No auto-ACK; simulated signal progression requires ACK posts (fail-safe without ACK).
+- No authN/authZ/rate limiting.
+- No Playwright E2E / formal p95 benchmark artifact.
+- SSE replay is in-memory/bounded (not durable).
