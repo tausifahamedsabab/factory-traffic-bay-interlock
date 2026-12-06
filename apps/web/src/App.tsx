@@ -1,122 +1,726 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRightLeft,
+  CheckCircle2,
+  Clock3,
+  Factory,
+  History,
+  LayoutDashboard,
+  Plus,
+  RadioTower,
+  RefreshCw,
+  ServerCog,
+  Settings,
+  ShieldAlert,
+  Siren,
+  TrafficCone,
+} from 'lucide-react';
+import './App.css';
+import { api, ApiError } from './lib/api';
+import type {
+  AuditLog,
+  ControllerStatusResponse,
+  Direction,
+  HistoryResponse,
+  JunctionDetail,
+  JunctionSummary,
+  OperatorCommandResponse,
+  SignalPhase,
+  TelemetryEventType,
+  TelemetryResponse,
+  VehicleType,
+} from './lib/types';
 
-function App() {
-  const [count, setCount] = useState(0)
+type Page = 'overview' | 'junctions' | 'controls' | 'telemetry' | 'audit' | 'settings';
 
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+const PAGES: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'junctions', label: 'Junctions', icon: Factory },
+  { id: 'controls', label: 'Operator Controls', icon: ShieldAlert },
+  { id: 'telemetry', label: 'Telemetry', icon: RadioTower },
+  { id: 'audit', label: 'Audit History', icon: History },
+  { id: 'settings', label: 'System Settings', icon: Settings },
+];
 
-      <div className="ticks"></div>
+const DIRECTIONS: Direction[] = ['NORTH', 'SOUTH', 'EAST', 'WEST'];
+const VEHICLE_TYPES: VehicleType[] = ['EMERGENCY', 'TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE'];
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+function nowIso() { return new Date().toISOString(); }
+function uid(prefix: string) { return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
+function fmtTime(value: string | null | undefined) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString();
+}
+function badgeTone(status: string) {
+  const s = status.toUpperCase();
+  if (['ONLINE', 'OK', 'ACCEPTED', 'GREEN', 'AUTO'].includes(s)) return 'tone-ok';
+  if (['DEGRADED', 'YELLOW', 'MANUAL', 'UNKNOWN', 'PENDING'].includes(s)) return 'tone-warn';
+  if (['OFFLINE', 'ALL_RED', 'RED', 'ERROR', 'FAILED', 'NACKED', 'TIMED_OUT'].includes(s)) return 'tone-danger';
+  return 'tone-neutral';
+}
+function phaseColor(phase: SignalPhase | 'RED') {
+  if (phase === 'GREEN') return 'signal-green';
+  if (phase === 'YELLOW') return 'signal-yellow';
+  return 'signal-red';
+}
+function getErrorMessage(err: unknown) {
+  if (err instanceof ApiError) return `${err.message}${err.code ? ` (${err.code})` : ''}`;
+  if (err instanceof Error) return err.message;
+  return 'Unknown error';
+}
+async function fetchJunctions(signal?: AbortSignal) {
+  const res = await api.get<{ status: string; data: JunctionSummary[] }>('/junctions', signal);
+  return res.data;
+}
+async function fetchJunctionDetail(id: string, signal?: AbortSignal) {
+  const res = await api.get<{ status: string; data: JunctionDetail }>(`/junctions/${encodeURIComponent(id)}`, signal);
+  return res.data;
+}
+async function fetchControllerStatus(id: string, signal?: AbortSignal) {
+  const res = await api.get<{ status: string; data: ControllerStatusResponse }>(`/controller/junctions/${encodeURIComponent(id)}/status`, signal);
+  return res.data;
+}
+async function fetchHistory(id: string, params: Record<string, string>, signal?: AbortSignal) {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => { if (v) qs.set(k, v); });
+  const res = await api.get<{ status: string; data: HistoryResponse }>(`/junctions/${encodeURIComponent(id)}/history?${qs.toString()}`, signal);
+  return res.data;
 }
 
-export default App
+function StatusBadge({ value }: { value: string }) {
+  return <span className={`status-badge ${badgeTone(value)}`}>{value}</span>;
+}
+
+function StatCard({ label, value, icon: Icon, tone = 'tone-neutral' }: { label: string; value: string | number; icon: typeof Activity; tone?: string }) {
+  return (
+    <div className="panel stat-card">
+      <div className="stat-top">
+        <span className="stat-label">{label}</span>
+        <span className={`stat-icon ${tone}`}><Icon size={16} /></span>
+      </div>
+      <div className="stat-value">{value}</div>
+    </div>
+  );
+}
+
+function SignalHead({ direction, desired, actual, pending }: { direction: Direction; desired: SignalPhase; actual: SignalPhase; pending: boolean }) {
+  const lamp = (phase: SignalPhase, color: 'RED' | 'YELLOW' | 'GREEN') => {
+    const active = (phase === 'GREEN' && color === 'GREEN') || (phase === 'YELLOW' && color === 'YELLOW') || (phase === 'ALL_RED' && color === 'RED');
+    return <span className={`lamp ${active ? `lamp-on ${phaseColor(color === 'GREEN' ? 'GREEN' : color === 'YELLOW' ? 'YELLOW' : 'ALL_RED')}` : ''}`} aria-hidden="true" />;
+  };
+  return (
+    <div className="signal-head">
+      <div className="signal-direction">{direction}</div>
+      <div className="signal-columns">
+        <div className="signal-col">
+          <div className="signal-col-label">ACTUAL (CONFIRMED)</div>
+          <div className="signal-lamps" aria-label={`${direction} actual ${actual}`}>
+            {lamp(actual, 'RED')}
+            {lamp(actual, 'YELLOW')}
+            {lamp(actual, 'GREEN')}
+          </div>
+          <div className="signal-phase-text">{actual}</div>
+        </div>
+        <div className="signal-col desired-col">
+          <div className="signal-col-label">DESIRED (REQUESTED)</div>
+          <div className="signal-lamps dimmed" aria-label={`${direction} desired ${desired}`}>
+            {lamp(desired, 'RED')}
+            {lamp(desired, 'YELLOW')}
+            {lamp(desired, 'GREEN')}
+          </div>
+          <div className="signal-phase-text">{desired}</div>
+        </div>
+      </div>
+      <div className="signal-meta">{pending ? <span className="pending-pill">PENDING CONFIRMATION</span> : <span className="muted">No pending divergence shown</span>}</div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [page, setPage] = useState<Page>('overview');
+  const [junctions, setJunctions] = useState<JunctionSummary[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [detail, setDetail] = useState<JunctionDetail | null>(null);
+  const [controller, setController] = useState<ControllerStatusResponse | null>(null);
+  const [loadingJunctions, setLoadingJunctions] = useState(true);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [connection, setConnection] = useState<'connected' | 'degraded' | 'offline'>('offline');
+  const [lastSync, setLastSync] = useState<string | null>(null);
+  const [clock, setClock] = useState(new Date());
+
+  const [telemetryDirection, setTelemetryDirection] = useState<Direction>('NORTH');
+  const [telemetryVehicleType, setTelemetryVehicleType] = useState<VehicleType>('TRUCK');
+  const [telemetryVehicleId, setTelemetryVehicleId] = useState('TRUCK-001');
+  const [telemetryEventType, setTelemetryEventType] = useState<TelemetryEventType>('VEHICLE_ARRIVED');
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
+  const [telemetryMsg, setTelemetryMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [recentEvents, setRecentEvents] = useState<Array<{ at: string; msg: string; tone: 'ok' | 'err' }>>([]);
+  const seqRef = useRef<Record<string, number>>({});
+
+  const [manualDirection, setManualDirection] = useState<Direction>('NORTH');
+  const [operatorId, setOperatorId] = useState('operator-001');
+  const [manualReason, setManualReason] = useState('');
+  const [manualDuration, setManualDuration] = useState(120);
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualMsg, setManualMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const [ackCommandId, setAckCommandId] = useState('');
+  const [ackOutcome, setAckOutcome] = useState<'ACK' | 'NACK' | 'OFFLINE' | 'DELAYED_ACK'>('ACK');
+  const [ackPhase, setAckPhase] = useState<SignalPhase>('GREEN');
+  const [ackReason, setAckReason] = useState('');
+  const [ackBusy, setAckBusy] = useState(false);
+  const [ackMsg, setAckMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const [newJunctionId, setNewJunctionId] = useState('');
+  const [newJunctionName, setNewJunctionName] = useState('');
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createMsg, setCreateMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const [auditEventType, setAuditEventType] = useState('');
+  const [auditDirection, setAuditDirection] = useState('');
+  const [auditMode, setAuditMode] = useState('');
+  const [auditFrom, setAuditFrom] = useState('');
+  const [auditTo, setAuditTo] = useState('');
+  const [auditLimit, setAuditLimit] = useState('25');
+  const [auditOffset, setAuditOffset] = useState(0);
+  const [auditRows, setAuditRows] = useState<AuditLog[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  const selected = useMemo(() => junctions.find((j) => j.id === selectedId) ?? null, [junctions, selectedId]);
+
+  const loadJunctions = useCallback(async (signal?: AbortSignal) => {
+    try {
+      if (!signal) setLoadingJunctions((v) => v && junctions.length === 0 ? true : v);
+      const data = await fetchJunctions(signal);
+      if (signal?.aborted) return;
+      setJunctions(data);
+      setConnection('connected');
+      setLastSync(nowIso());
+      setGlobalError(null);
+      setSelectedId((prev) => (prev && data.some((j) => j.id === prev) ? prev : data[0]?.id ?? ''));
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setConnection('offline');
+      setGlobalError(getErrorMessage(err));
+    } finally {
+      if (!signal?.aborted) setLoadingJunctions(false);
+    }
+  }, [junctions.length]);
+
+  const loadDetail = useCallback(async (id: string, signal?: AbortSignal) => {
+    if (!id) { setDetail(null); setController(null); return; }
+    try {
+      setLoadingDetail(true);
+      const [d, c] = await Promise.all([fetchJunctionDetail(id, signal), fetchControllerStatus(id, signal).catch(() => null)]);
+      if (signal?.aborted) return;
+      setDetail(d);
+      setController(c);
+      setDetailError(null);
+      setConnection('connected');
+      setLastSync(nowIso());
+      if (c?.pendingCommands?.[0]?.id) setAckCommandId((prev) => prev || c.pendingCommands[0].id);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setDetailError(getErrorMessage(err));
+      setConnection('degraded');
+    } finally {
+      if (!signal?.aborted) setLoadingDetail(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadJunctions(); }, []); // initial
+  useEffect(() => { const t = window.setInterval(() => setClock(new Date()), 1000); return () => window.clearInterval(t); }, []);
+  useEffect(() => { const ctrl = new AbortController(); void loadDetail(selectedId, ctrl.signal); return () => ctrl.abort(); }, [selectedId, loadDetail]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (cancelled) return;
+      await loadJunctions();
+      if (selectedId) await loadDetail(selectedId);
+      if (!cancelled) timer = window.setTimeout(tick, 5000);
+    };
+    timer = window.setTimeout(tick, 5000);
+    return () => { cancelled = true; if (timer) window.clearTimeout(timer); };
+  }, [loadJunctions, loadDetail, selectedId]);
+
+  const summary = useMemo(() => {
+    const total = junctions.length;
+    const degraded = junctions.filter((j) => j.controllerStatus === 'DEGRADED' || j.controllerStatus === 'OFFLINE' || j.controllerStatus === 'UNKNOWN').length;
+    const active = junctions.filter((j) => j.controllerStatus === 'ONLINE').length;
+    const manualOrTransition = junctions.filter((j) => j.mode === 'MANUAL' || j.desiredState !== j.actualState).length;
+    return { total, degraded, active, manualOrTransition };
+  }, [junctions]);
+
+  function nextSeq(junctionId: string, vehicleId: string) {
+    const key = `${junctionId}::${vehicleId}`;
+    const next = (seqRef.current[key] ?? 0) + 1;
+    seqRef.current[key] = next;
+    return next;
+  }
+
+  async function submitTelemetry(eventType?: TelemetryEventType, vehicleType?: VehicleType, direction?: Direction) {
+    if (!selectedId) return;
+    const et = eventType ?? telemetryEventType;
+    const vt = vehicleType ?? telemetryVehicleType;
+    const dir = direction ?? telemetryDirection;
+    const vehicleId = vehicleType ? (vehicleType === 'EMERGENCY' ? `AMB-${Date.now().toString().slice(-4)}` : telemetryVehicleId) : telemetryVehicleId;
+    const body = {
+      event_id: uid('evt'),
+      junction_id: selectedId,
+      vehicle_id: vehicleId,
+      vehicle_type: vt,
+      direction: dir,
+      sequence_no: nextSeq(selectedId, vehicleId),
+      event_type: et,
+      timestamp: nowIso(),
+    };
+    setTelemetryBusy(true);
+    setTelemetryMsg(null);
+    try {
+      const res = await api.post<TelemetryResponse>('/telemetry/events', body);
+      setTelemetryMsg({ tone: 'ok', text: res.message });
+      setRecentEvents((prev) => [{ at: new Date().toLocaleTimeString(), msg: `${et} ${vt} ${vehicleId} ${dir} seq=${body.sequence_no} - ${res.message}`, tone: 'ok' as const }, ...prev].slice(0, 12));
+      await Promise.all([loadJunctions(), loadDetail(selectedId)]);
+    } catch (err) {
+      const msg = getErrorMessage(err);
+      setTelemetryMsg({ tone: 'err', text: msg });
+      setRecentEvents((prev) => [{ at: new Date().toLocaleTimeString(), msg: `${et} ${vt} ${vehicleId} ${dir} — ${msg}`, tone: 'err' as const }, ...prev].slice(0, 12));
+    } finally {
+      setTelemetryBusy(false);
+    }
+  }
+
+  async function submitManualCommand() {
+    if (!selectedId) return;
+    if (!operatorId.trim() || !manualReason.trim()) { setManualMsg({ tone: 'err', text: 'Operator ID and reason are required.' }); return; }
+    if (manualDuration < 10 || manualDuration > 600) { setManualMsg({ tone: 'err', text: 'Duration must be between 10 and 600 seconds.' }); return; }
+    if (!window.confirm(`Submit MANUAL_GREEN_REQUEST for ${selectedId} (${manualDirection})? This sends a real backend command.`)) return;
+    setManualBusy(true); setManualMsg(null);
+    try {
+      const res = await api.post<OperatorCommandResponse>(`/junctions/${encodeURIComponent(selectedId)}/commands`, {
+        command: 'MANUAL_GREEN_REQUEST', direction: manualDirection, operator_id: operatorId.trim(), reason: manualReason.trim(), duration_seconds: Number(manualDuration), request_id: uid('manual'),
+      });
+      setManualMsg({ tone: 'ok', text: res.message });
+      await Promise.all([loadJunctions(), loadDetail(selectedId)]);
+    } catch (err) { setManualMsg({ tone: 'err', text: getErrorMessage(err) }); }
+    finally { setManualBusy(false); }
+  }
+
+  async function submitReturnToAuto() {
+    if (!selectedId) return;
+    if (!operatorId.trim() || !manualReason.trim()) { setManualMsg({ tone: 'err', text: 'Operator ID and reason are required.' }); return; }
+    if (!window.confirm(`Return ${selectedId} to AUTOMATIC mode? This sends a real backend command.`)) return;
+    setManualBusy(true); setManualMsg(null);
+    try {
+      const res = await api.post<OperatorCommandResponse>(`/junctions/${encodeURIComponent(selectedId)}/commands`, {
+        command: 'RETURN_TO_AUTOMATIC', operator_id: operatorId.trim(), reason: manualReason.trim(), request_id: uid('auto'),
+      });
+      setManualMsg({ tone: 'ok', text: res.message });
+      await Promise.all([loadJunctions(), loadDetail(selectedId)]);
+    } catch (err) { setManualMsg({ tone: 'err', text: getErrorMessage(err) }); }
+    finally { setManualBusy(false); }
+  }
+
+  async function submitControllerAck() {
+    if (!selectedId) return;
+    if (!ackCommandId.trim()) { setAckMsg({ tone: 'err', text: 'Command ID is required.' }); return; }
+    setAckBusy(true); setAckMsg(null);
+    try {
+      const res = await api.post<{ status: string; message: string; data: { command: { outcome: string | null; status: string }; junction: { actualState: string; controllerStatus: string } } }>(
+        '/controller/ack',
+        { junction_id: selectedId, command_id: ackCommandId.trim(), outcome: ackOutcome, reported_phase: ackPhase, reason: ackReason.trim() || undefined, delay_ms: ackOutcome === 'DELAYED_ACK' ? 1000 : undefined },
+      );
+      setAckMsg({ tone: 'ok', text: res.message });
+      await Promise.all([loadJunctions(), loadDetail(selectedId)]);
+    } catch (err) { setAckMsg({ tone: 'err', text: getErrorMessage(err) }); }
+    finally { setAckBusy(false); }
+  }
+
+  async function createJunction() {
+    const id = newJunctionId.trim();
+    const name = newJunctionName.trim();
+    if (!id || !name) { setCreateMsg({ tone: 'err', text: 'Junction ID and name are required.' }); return; }
+    setCreateBusy(true); setCreateMsg(null);
+    try {
+      await api.post('/junctions', { id, name, configuration: { manual_override_enabled: true, max_manual_duration_seconds: 300 } });
+      setCreateMsg({ tone: 'ok', text: `Junction ${id} created.` });
+      setNewJunctionId(''); setNewJunctionName('');
+      await loadJunctions();
+      setSelectedId(id);
+    } catch (err) { setCreateMsg({ tone: 'err', text: getErrorMessage(err) }); }
+    finally { setCreateBusy(false); }
+  }
+
+  async function loadAudit(resetOffset = false) {
+    if (!selectedId) return;
+    const offset = resetOffset ? 0 : auditOffset;
+    if (resetOffset) setAuditOffset(0);
+    setAuditBusy(true); setAuditError(null);
+    try {
+      const params: Record<string, string> = {
+        event_type: auditEventType.trim(), direction: auditDirection, mode: auditMode,
+        from: auditFrom ? new Date(auditFrom).toISOString() : '', to: auditTo ? new Date(auditTo).toISOString() : '',
+        limit: auditLimit, offset: String(offset),
+      };
+      const res = await fetchHistory(selectedId, params);
+      setAuditRows(res.items);
+      setAuditTotal(res.total);
+    } catch (err) { setAuditError(getErrorMessage(err)); }
+    finally { setAuditBusy(false); }
+  }
+
+  useEffect(() => { if (page === 'audit' && selectedId) void loadAudit(true); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [page, selectedId]);
+
+  const pendingCommand = controller?.pendingCommands?.[0] ?? null;
+  const pending = !!pendingCommand || (detail ? detail.desiredState !== detail.actualState : false);
+  const connectionLabel = connection === 'connected' ? 'Connected' : connection === 'degraded' ? 'Degraded' : 'Offline';
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark"><TrafficCone size={18} /></div>
+          <div>
+            <div className="brand-title">FACTORY INTERLOCK</div>
+            <div className="brand-sub">Traffic & Bay Control</div>
+          </div>
+        </div>
+        <nav className="nav">
+          {PAGES.map(({ id, label, icon: Icon }) => (
+            <button key={id} className={`nav-item ${page === id ? 'active' : ''}`} onClick={() => setPage(id)}>
+              <Icon size={16} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <div className="sidebar-foot-label">API base</div>
+          <div className="sidebar-foot-value">{(import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api (proxy)'}</div>
+          <div className="sidebar-foot-label">Last sync</div>
+          <div className="sidebar-foot-value">{lastSync ? fmtTime(lastSync) : '—'}</div>
+        </div>
+      </aside>
+
+      <div className="main-wrap">
+        <header className="topbar">
+          <div>
+            <div className="topbar-title">{PAGES.find((p) => p.id === page)?.label}</div>
+            <div className="topbar-sub">Industrial operator dashboard · backend-driven state</div>
+          </div>
+          <div className="topbar-right">
+            <label className="topbar-field">
+              <span>Junction</span>
+              <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+                {junctions.length === 0 && <option value="">No junctions</option>}
+                {junctions.map((j) => <option key={j.id} value={j.id}>{j.name} ({j.id})</option>)}
+              </select>
+            </label>
+            <div className="topbar-pill"><span className={`dot ${connection === 'connected' ? 'dot-ok' : connection === 'degraded' ? 'dot-warn' : 'dot-danger'}`} />Backend {connectionLabel}</div>
+            <div className="topbar-pill"><ServerCog size={14} />Controllers: {summary.degraded} issue(s)</div>
+            <div className="topbar-pill mono"><Clock3 size={14} />{clock.toLocaleTimeString()}</div>
+          </div>
+        </header>
+
+        <main className="content">
+          {globalError && <div className="banner banner-error"><AlertTriangle size={16} /><span>{globalError}</span><button className="btn btn-ghost" onClick={() => void loadJunctions()}>Retry</button></div>}
+
+          {page === 'overview' && (
+            <div className="page-stack">
+              <div className="stats-grid">
+                <StatCard label="Total Junctions" value={summary.total} icon={Factory} tone="tone-info" />
+                <StatCard label="Controllers Online" value={summary.active} icon={CheckCircle2} tone="tone-ok" />
+                <StatCard label="Manual / Transition" value={summary.manualOrTransition} icon={Siren} tone="tone-warn" />
+                <StatCard label="Degraded / Offline / Unknown" value={summary.degraded} icon={AlertTriangle} tone={summary.degraded ? 'tone-danger' : 'tone-ok'} />
+              </div>
+              <div className="section-head">
+                <div>
+                  <h2>Junction status</h2>
+                  <p className="muted">Real backend state. Click a junction to inspect and control.</p>
+                </div>
+                <button className="btn" onClick={() => void loadJunctions()}><RefreshCw size={14} />Refresh</button>
+              </div>
+              {loadingJunctions && junctions.length === 0 ? <div className="panel empty">Loading junctions…</div> : null}
+              {!loadingJunctions && junctions.length === 0 ? <div className="panel empty">No junctions found. Create one in Junctions.</div> : null}
+              <div className="junction-grid">
+                {junctions.map((j) => (
+                  <button key={j.id} className={`panel junction-card ${j.id === selectedId ? 'selected' : ''}`} onClick={() => { setSelectedId(j.id); setPage('junctions'); }}>
+                    <div className="junction-card-top">
+                      <div><div className="junction-name">{j.name}</div><div className="junction-id mono">{j.id}</div></div>
+                      <StatusBadge value={j.mode} />
+                    </div>
+                    <div className="junction-meta">
+                      <div><span className="meta-label">Controller</span><StatusBadge value={j.controllerStatus} /></div>
+                      <div><span className="meta-label">Desired</span><StatusBadge value={j.desiredState} /></div>
+                      <div><span className="meta-label">Actual</span><StatusBadge value={j.actualState} /></div>
+                    </div>
+                    <div className="queue-mini">
+                      {DIRECTIONS.map((d) => (<div key={d} className="queue-mini-item"><span>{d.slice(0,1)}</span><strong>{j.queueSummary.byDirection[d] ?? 0}</strong></div>))}
+                      <div className="queue-mini-total">Total <strong>{j.queueSummary.totalVehicles}</strong></div>
+                    </div>
+                    <div className="junction-card-foot">
+                      <span className="muted">{j.desiredState !== j.actualState ? 'Transition / awaiting confirmation' : 'States aligned'}</span>
+                      <span className="linkish">Open <ArrowRightLeft size={12} /></span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {page === 'junctions' && (
+            <div className="page-stack">
+              <div className="section-head">
+                <div><h2>Junction detail</h2><p className="muted">Desired vs actual state is shown separately. Actual is confirmed state only.</p></div>
+                <div className="inline-actions">
+                  <button className="btn" onClick={() => void loadDetail(selectedId)} disabled={!selectedId || loadingDetail}><RefreshCw size={14} />Refresh</button>
+                </div>
+              </div>
+              {detailError && <div className="banner banner-error"><AlertTriangle size={16} /><span>{detailError}</span></div>}
+              {!selectedId && <div className="panel empty">Select a junction.</div>}
+              {selectedId && loadingDetail && !detail && <div className="panel empty">Loading junction details…</div>}
+              {detail && (
+                <>
+                  <div className="detail-grid">
+                    <div className="panel">
+                      <div className="panel-head"><h3>Signal state</h3><div className="panel-head-right"><StatusBadge value={detail.mode} /><StatusBadge value={detail.controllerStatus} /></div></div>
+                      <div className="state-compare">
+                        <div className="state-box"><span className="meta-label">Desired (requested)</span><StatusBadge value={detail.desiredState} /></div>
+                        <div className="state-box"><span className="meta-label">Actual (confirmed)</span><StatusBadge value={detail.actualState} /></div>
+                        <div className="state-box"><span className="meta-label">Transition</span><span className="mono small">{pending ? 'Pending / diverged' : 'Aligned'}</span></div>
+                      </div>
+                      <div className="signal-grid">
+                        {DIRECTIONS.map((d) => (
+                          <SignalHead key={d} direction={d} desired={detail.desiredState} actual={detail.actualState} pending={pending} />
+                        ))}
+                      </div>
+                      <p className="muted small-note">Note: the backend models junction phase state (GREEN/YELLOW/ALL_RED) plus scheduler direction. Lamps shown per direction reflect the junction phase; use queue/scheduler/audit context for direction intent. Unconfirmed desired state is never shown as actual.</p>
+                    </div>
+                    <div className="panel">
+                      <div className="panel-head"><h3>Controller status</h3>{pendingCommand ? <StatusBadge value="PENDING" /> : <StatusBadge value={detail.controllerStatus} />}</div>
+                      <div className="kv">
+                        <div><span className="meta-label">Controller</span><div><StatusBadge value={detail.controllerStatus} /></div></div>
+                        <div><span className="meta-label">Pending command</span><div className="mono">{pendingCommand?.id ?? 'None'}</div></div>
+                        <div><span className="meta-label">Requested phase</span><div>{pendingCommand?.requestedPhase ?? '—'}</div></div>
+                        <div><span className="meta-label">Command status</span><div>{pendingCommand?.status ?? '—'}</div></div>
+                        <div><span className="meta-label">Last outcome</span><div>{pendingCommand?.outcome ?? '—'}</div></div>
+                        <div><span className="meta-label">Reason</span><div>{pendingCommand?.reason ?? '—'}</div></div>
+                        <div><span className="meta-label">Transition deadline</span><div className="mono small">{fmtTime(detail.transitionDeadlineAt)}</div></div>
+                      </div>
+                      {detail.controllerStatus !== 'ONLINE' && <div className="banner banner-warn"><AlertTriangle size={14} /><span>Controller is {detail.controllerStatus}. Manual/scheduling actions may be blocked by backend safety rules.</span></div>}
+                    </div>
+                  </div>
+
+                  <div className="detail-grid">
+                    <div className="panel">
+                      <div className="panel-head"><h3>Queue counts</h3><span className="muted">Total: {detail.queues.totalVehicles}</span></div>
+                      <div className="queue-bars">
+                        {DIRECTIONS.map((d) => {
+                          const q = detail.queues.directions[d];
+                          const byType = { EMERGENCY: 0, TRUCK: 0, FORKLIFT: 0, EMPLOYEE_VEHICLE: 0 } as Record<string, number>;
+                          q.vehicles.forEach((v) => { byType[v.vehicleType] = (byType[v.vehicleType] ?? 0) + 1; });
+                          return (
+                            <div key={d} className="queue-dir">
+                              <div className="queue-dir-head"><span>{d}</span><strong>{q.count}</strong></div>
+                              <div className="queue-type-grid">
+                                {VEHICLE_TYPES.map((t) => <div key={t} className="queue-type"><span>{t.replace('_', ' ')}</span><strong>{byType[t] ?? 0}</strong></div>)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="panel">
+                      <div className="panel-head"><h3>Quick telemetry simulation</h3><span className="muted">Uses real backend API</span></div>
+                      <div className="form-grid">
+                        <label><span>Vehicle type</span><select value={telemetryVehicleType} onChange={(e) => setTelemetryVehicleType(e.target.value as VehicleType)}>{VEHICLE_TYPES.map((v) => <option key={v} value={v}>{v}</option>)}</select></label>
+                        <label><span>Direction</span><select value={telemetryDirection} onChange={(e) => setTelemetryDirection(e.target.value as Direction)}>{DIRECTIONS.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
+                        <label><span>Vehicle ID</span><input value={telemetryVehicleId} onChange={(e) => setTelemetryVehicleId(e.target.value)} /></label>
+                        <label><span>Event type</span><select value={telemetryEventType} onChange={(e) => setTelemetryEventType(e.target.value as TelemetryEventType)}><option value="VEHICLE_ARRIVED">VEHICLE_ARRIVED</option><option value="VEHICLE_CLEARED">VEHICLE_CLEARED</option></select></label>
+                      </div>
+                      <div className="inline-actions">
+                        <button className="btn btn-primary" disabled={telemetryBusy || !selectedId} onClick={() => void submitTelemetry()}>{telemetryBusy ? 'Submitting…' : 'Submit event'}</button>
+                        <button className="btn" disabled={telemetryBusy || !selectedId} onClick={() => void submitTelemetry('VEHICLE_ARRIVED', 'EMERGENCY', telemetryDirection)}><Siren size={14} />Simulate emergency arrival</button>
+                      </div>
+                      {telemetryMsg && <div className={`banner ${telemetryMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{telemetryMsg.text}</div>}
+                      <div className="muted small-note">Queue counts refresh after backend-confirmed success. No optimistic queue mutation.</div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {page === 'controls' && (
+            <div className="page-stack">
+              <div className="section-head">
+                <div><h2>Operator controls</h2><p className="muted">Sends real backend commands. Manual commands are intent-only (no raw signal states).</p></div>
+              </div>
+              {!selectedId && <div className="panel empty">Select a junction.</div>}
+              {detail && (
+                <div className="detail-grid">
+                  <div className="panel">
+                    <div className="panel-head"><h3>Manual green request</h3><StatusBadge value={detail.mode} /></div>
+                    <div className="form-grid">
+                      <label><span>Direction</span><select value={manualDirection} onChange={(e) => setManualDirection(e.target.value as Direction)}>{DIRECTIONS.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
+                      <label><span>Operator ID</span><input value={operatorId} onChange={(e) => setOperatorId(e.target.value)} placeholder="operator-001" /></label>
+                      <label><span>Duration (seconds)</span><input type="number" min={10} max={600} value={manualDuration} onChange={(e) => setManualDuration(Number(e.target.value))} /></label>
+                      <label className="span-2"><span>Reason</span><input value={manualReason} onChange={(e) => setManualReason(e.target.value)} placeholder="Maintenance inspection" /></label>
+                    </div>
+                    <div className="inline-actions">
+                      <button className="btn btn-primary" disabled={manualBusy || !selectedId} onClick={() => void submitManualCommand()}>Request manual green</button>
+                      <button className="btn" disabled={manualBusy || !selectedId} onClick={() => void submitReturnToAuto()}>Return to automatic</button>
+                    </div>
+                    <div className="muted small-note">Manual request will be rejected by backend when controller is OFFLINE/DEGRADED/UNKNOWN or when conflicting transition exists.</div>
+                    {manualMsg && <div className={`banner ${manualMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{manualMsg.text}</div>}
+                  </div>
+                  <div className="panel">
+                    <div className="panel-head"><h3>Controller simulation</h3><StatusBadge value={detail.controllerStatus} /></div>
+                    <div className="kv compact">
+                      <div><span className="meta-label">Desired</span><div><StatusBadge value={detail.desiredState} /></div></div>
+                      <div><span className="meta-label">Actual</span><div><StatusBadge value={detail.actualState} /></div></div>
+                      <div><span className="meta-label">Pending command</span><div className="mono">{pendingCommand?.id ?? 'None'}</div></div>
+                    </div>
+                    <div className="form-grid">
+                      <label className="span-2"><span>Command ID</span><input value={ackCommandId} onChange={(e) => setAckCommandId(e.target.value)} placeholder="cmd-..." /></label>
+                      <label><span>Outcome</span><select value={ackOutcome} onChange={(e) => setAckOutcome(e.target.value as 'ACK' | 'NACK' | 'OFFLINE' | 'DELAYED_ACK')}><option value="ACK">ACK</option><option value="NACK">NACK</option><option value="OFFLINE">OFFLINE</option><option value="DELAYED_ACK">DELAYED_ACK</option></select></label>
+                      <label><span>Reported phase</span><select value={ackPhase} onChange={(e) => setAckPhase(e.target.value as SignalPhase)}><option value="GREEN">GREEN</option><option value="YELLOW">YELLOW</option><option value="ALL_RED">ALL_RED</option></select></label>
+                      <label className="span-2"><span>Reason (optional)</span><input value={ackReason} onChange={(e) => setAckReason(e.target.value)} /></label>
+                    </div>
+                    <div className="inline-actions">
+                      <button className="btn btn-primary" disabled={ackBusy || !selectedId} onClick={() => void submitControllerAck()}>Send controller response</button>
+                    </div>
+                    {ackMsg && <div className={`banner ${ackMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{ackMsg.text}</div>}
+                    <div className="muted small-note">Uses backend controller ACK endpoint. No fake local acknowledgements.</div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {page === 'telemetry' && (
+            <div className="page-stack">
+              <div className="section-head">
+                <div><h2>Telemetry simulation</h2><p className="muted">Send real telemetry events to the selected junction. Queue counts update only after backend confirmation.</p></div>
+              </div>
+              {!selectedId && <div className="panel empty">Select a junction.</div>}
+              {selectedId && (
+                <div className="detail-grid">
+                  <div className="panel">
+                    <div className="panel-head"><h3>Send event</h3>{selected && <StatusBadge value={selected.controllerStatus} />}</div>
+                    <div className="form-grid">
+                      <label><span>Vehicle type</span><select value={telemetryVehicleType} onChange={(e) => setTelemetryVehicleType(e.target.value as VehicleType)}>{VEHICLE_TYPES.map((v) => <option key={v} value={v}>{v}</option>)}</select></label>
+                      <label><span>Direction</span><select value={telemetryDirection} onChange={(e) => setTelemetryDirection(e.target.value as Direction)}>{DIRECTIONS.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
+                      <label><span>Vehicle ID</span><input value={telemetryVehicleId} onChange={(e) => setTelemetryVehicleId(e.target.value)} /></label>
+                      <label><span>Event type</span><select value={telemetryEventType} onChange={(e) => setTelemetryEventType(e.target.value as TelemetryEventType)}><option value="VEHICLE_ARRIVED">VEHICLE_ARRIVED</option><option value="VEHICLE_CLEARED">VEHICLE_CLEARED</option></select></label>
+                    </div>
+                    <div className="inline-actions">
+                      <button className="btn btn-primary" disabled={telemetryBusy} onClick={() => void submitTelemetry()}>{telemetryBusy ? 'Submitting…' : 'Submit telemetry event'}</button>
+                      <button className="btn" disabled={telemetryBusy} onClick={() => void submitTelemetry('VEHICLE_ARRIVED', 'EMERGENCY', telemetryDirection)}><Siren size={14} />Emergency arrival</button>
+                    </div>
+                    {telemetryMsg && <div className={`banner ${telemetryMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{telemetryMsg.text}</div>}
+                  </div>
+                  <div className="panel">
+                    <div className="panel-head"><h3>Recent telemetry actions (this UI session)</h3></div>
+                    {recentEvents.length === 0 ? <div className="muted">No telemetry submitted yet.</div> : (
+                      <ul className="event-list">
+                        {recentEvents.map((e, i) => <li key={i} className={e.tone === 'ok' ? 'event-ok' : 'event-err'}><span className="mono small">{e.at}</span><span>{e.msg}</span></li>)}
+                      </ul>
+                    )}
+                    {detail && <div className="queue-summary-line"><span className="muted">Current total queue (backend):</span> <strong>{detail.queues.totalVehicles}</strong></div>}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {page === 'audit' && (
+            <div className="page-stack">
+              <div className="section-head">
+                <div><h2>Audit history</h2><p className="muted">Immutable backend audit records for the selected junction.</p></div>
+                <button className="btn" onClick={() => void loadAudit(true)} disabled={!selectedId || auditBusy}><RefreshCw size={14} />Query</button>
+              </div>
+              {!selectedId && <div className="panel empty">Select a junction.</div>}
+              {selectedId && (
+                <div className="panel">
+                  <div className="filters-grid">
+                    <label><span>Event type</span><input value={auditEventType} onChange={(e) => setAuditEventType(e.target.value)} placeholder="e.g. VEHICLE_ARRIVED" /></label>
+                    <label><span>Direction</span><select value={auditDirection} onChange={(e) => setAuditDirection(e.target.value)}><option value="">Any</option>{DIRECTIONS.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
+                    <label><span>Mode</span><select value={auditMode} onChange={(e) => setAuditMode(e.target.value)}><option value="">Any</option><option value="AUTO">AUTO</option><option value="MANUAL">MANUAL</option></select></label>
+                    <label><span>From</span><input type="datetime-local" value={auditFrom} onChange={(e) => setAuditFrom(e.target.value)} /></label>
+                    <label><span>To</span><input type="datetime-local" value={auditTo} onChange={(e) => setAuditTo(e.target.value)} /></label>
+                    <label><span>Limit</span><input type="number" min={1} max={200} value={auditLimit} onChange={(e) => setAuditLimit(e.target.value)} /></label>
+                  </div>
+                  <div className="inline-actions">
+                    <button className="btn btn-primary" disabled={auditBusy} onClick={() => void loadAudit(true)}>Apply filters</button>
+                    <button className="btn" disabled={auditBusy || auditOffset === 0} onClick={() => { const next = Math.max(0, auditOffset - Number(auditLimit || 25)); setAuditOffset(next); setTimeout(() => void loadAudit(false), 0); }}>Prev</button>
+                    <button className="btn" disabled={auditBusy || (auditOffset + Number(auditLimit || 25)) >= auditTotal} onClick={() => { const next = auditOffset + Number(auditLimit || 25); setAuditOffset(next); setTimeout(() => void loadAudit(false), 0); }}>Next</button>
+                    <span className="muted">Total: {auditTotal} · Offset: {auditOffset}</span>
+                  </div>
+                  {auditError && <div className="banner banner-error">{auditError}</div>}
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead><tr><th>Time</th><th>Junction</th><th>Event</th><th>Description</th><th>Metadata</th></tr></thead>
+                      <tbody>
+                        {auditBusy && <tr><td colSpan={5} className="muted">Loading…</td></tr>}
+                        {!auditBusy && auditRows.length === 0 && <tr><td colSpan={5} className="muted">No audit records.</td></tr>}
+                        {!auditBusy && auditRows.map((row) => (
+                          <tr key={row.id}>
+                            <td className="mono small">{fmtTime(row.createdAt)}</td>
+                            <td className="mono small">{row.junctionId ?? '—'}</td>
+                            <td><span className="event-pill">{row.eventType}</span></td>
+                            <td>{row.description}</td>
+                            <td className="mono small meta-cell">{row.metadata ? JSON.stringify(row.metadata) : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {page === 'settings' && (
+            <div className="page-stack">
+              <div className="section-head"><div><h2>System settings</h2><p className="muted">Runtime configuration and integration status.</p></div></div>
+              <div className="panel">
+                <div className="kv">
+                  <div><span className="meta-label">Frontend API base URL</span><div className="mono">{(import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api (Vite proxy to localhost:4000)'}</div></div>
+                  <div><span className="meta-label">Polling interval</span><div>5 seconds (no overlapping poll loop)</div></div>
+                  <div><span className="meta-label">Backend health endpoint</span><div className="mono">/api/health</div></div>
+                  <div><span className="meta-label">SSE</span><div>Not implemented in this milestone (polling used).</div></div>
+                </div>
+                <div className="inline-actions" style={{ marginTop: 16 }}>
+                  <button className="btn" onClick={async () => { try { const h = await api.get<{status:string;service:string}>('/health'); setGlobalError(null); alert(`Health OK: ${h.service}`); } catch (e) { alert(getErrorMessage(e)); } }}>Test health</button>
+                  <button className="btn" onClick={() => void loadJunctions()}><RefreshCw size={14} />Refresh data</button>
+                </div>
+              </div>
+              <div className="panel">
+                <div className="panel-head"><h3>Create junction</h3></div>
+                <div className="form-grid">
+                  <label><span>Junction ID</span><input value={newJunctionId} onChange={(e) => setNewJunctionId(e.target.value)} placeholder="junction-b" /></label>
+                  <label><span>Name</span><input value={newJunctionName} onChange={(e) => setNewJunctionName(e.target.value)} placeholder="Factory Junction B" /></label>
+                </div>
+                <div className="inline-actions">
+                  <button className="btn btn-primary" disabled={createBusy} onClick={() => void createJunction()}><Plus size={14} />Create junction</button>
+                </div>
+                {createMsg && <div className={`banner ${createMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{createMsg.text}</div>}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
