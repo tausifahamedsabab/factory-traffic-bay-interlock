@@ -289,3 +289,36 @@
 - BUG-003 empty state required a temporary empty database and a second Vite instance; the main local dev database was not deleted.
 - Test junction `qa-east` / vehicle `TRUCK-001` remain in the local, gitignored SQLite dev database. No database files are committed.
 - Screenshot files are captured at CSS scale and saved under `docs/screenshots/qa/`.
+
+
+---
+
+# Final QA Refresh - 2026-12-07 (commit c755746)
+
+This section supersedes the historical sections above for current-build evidence. Historical captures (`01-`/`fix-` prefixes) and findings are preserved unchanged as the record of earlier milestones.
+
+## Conditions
+- Application: API on port 4010, web on port 5175 (Vite proxy to 4010), isolated temporary database (discarded after the session). Current UI at commit `c755746` confirmed in-browser (title `Factory Traffic | Control Center`, redesigned light theme, favicon/title from P1 polish).
+- Browser: headless Chrome via Playwright MCP, viewport 1440x900. Manual browser verification only; no automated E2E spec was added.
+- Junctions `j-1` Main Gate, `j-2` Dock Yard, `j-3` Ack Test created via the real API. Controller progression used only real `POST /api/controller/ack` posts with reported phase matching the pending command.
+
+## Results
+
+| # | Scenario | Result | Evidence |
+|---|---|---|---|
+| 1 | Dashboard overview | PASS | `final-01-dashboard.png` - 3 junctions, SSE CONNECTED, API Connected |
+| 2 | Junction detail (traffic state) | PASS | `final-02-junction-detail.png` - j-1 desired/actual GREEN aligned after real YELLOW -> ALL_RED -> GREEN ACK cycle serving NORTH, latest command ACKED |
+| 3 | NORTH-SOUTH interlock | PASS (behavioral) | `final-03-north-south-interlock.png` - manual SOUTH while NORTH GREEN: only YELLOW clearance requested (desired YELLOW, actual GREEN preserved); screenshot moment shows subsequent TIMED_OUT with actual unchanged |
+| 4 | EAST-WEST interlock | PASS (behavioral) | `final-04-east-west-interlock.png` - manual WEST while EAST GREEN: pending MANUAL_GREEN_REQUEST YELLOW, actual GREEN preserved |
+| 5 | Manual disabled unsafe (DEGRADED) | PASS | `final-05-manual-disabled.png` - both manual buttons disabled with explicit DEGRADED reason |
+| 6 | SSE RECONNECTING + stale banner (API stopped, no refresh) | PASS | `final-06-sse-reconnecting.png` - transition observed ~30s after API stop; last-known data visible; distinct API 502/Degraded indication |
+| 7 | SSE auto-reconnection (API restarted, no refresh) | PASS | `final-07-sse-reconnected.png` - CONNECTED restored and stale banner cleared without page refresh |
+| 8 | Conflicting-GREEN ACK rejection | PARTIAL / NOT VERIFIED in browser | `final-08-ack-rejection-audit.png` shows genuine CONTROLLER_ACK_MISMATCH audit (reported GREEN vs requested YELLOW rejected, actual preserved). The specific NORTH+SOUTH conflicting-GREEN ACK cannot be constructed via REST/UI (no directional-map endpoint) and is verified by automated tests in `apps/api/src/reliability/assessment-conflict-rules.test.ts` instead. |
+
+## Test counts (re-run 2026-12-07 at c755746)
+- API: 121 tests passing. Web: 17 tests passing. (Earlier counts in this report are historical snapshots.)
+
+## Limitations of this refresh
+- Manual Playwright browser session only; no committed E2E automation.
+- Interlock screenshots (3, 4) evidence the behavioral guarantee (conflicting direction never granted simultaneous GREEN; clearance via YELLOW first, actual preserved on timeout) rather than a direct directional-map rejection, which has no UI/REST surface.
+- Console showed expected network errors only during the intentional API-stop window behind the 502 banner in `final-06`; no application crash errors were observed in the connected captures.
