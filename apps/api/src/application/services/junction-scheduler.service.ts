@@ -208,8 +208,9 @@ export class JunctionSchedulerService {
       throw new DomainError('INVALID_JUNCTION_STATE', 'Emergency trigger missing direction.', { trigger });
     }
 
-    // If controller is offline/unknown, record emergency but do not issue unsafe transition commands.
-    if (junction.controllerStatus === 'OFFLINE' || junction.controllerStatus === 'UNKNOWN') {
+    // If controller is offline, record emergency but do not issue unsafe transition commands.
+    // UNKNOWN is allowed as probe attempt (dispatch/ACK will reconcile).
+    if (junction.controllerStatus === 'OFFLINE') {
       this.schedulerRepository.saveState({
         junctionId: junction.id,
         activeDirection: state.activeDirection,
@@ -362,8 +363,9 @@ export class JunctionSchedulerService {
   private async scheduleIfNeeded(junction: Junction, trigger: SchedulerTrigger, now: Date ): Promise<SchedulingOutcome> {
     const state = this.schedulerRepository.ensureState(junction.id, now.toISOString());
 
-    // Fail-safe: do not perform normal scheduling when controller state is unknown/unsafe.
-    if (junction.controllerStatus === 'OFFLINE' || junction.controllerStatus === 'UNKNOWN' || junction.controllerStatus === 'DEGRADED') {
+    // Fail-safe: do not perform normal scheduling when controller is known unsafe.
+    // UNKNOWN is allowed as a probe attempt (command dispatch/ACK will reconcile status).
+    if (junction.controllerStatus === 'OFFLINE' || junction.controllerStatus === 'DEGRADED') {
       return {
         junctionId: junction.id,
         decision: null,

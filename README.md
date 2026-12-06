@@ -1,4 +1,4 @@
-﻿# Factory Traffic & Bay Interlock System
+# Factory Traffic & Bay Interlock System
 
 ## Project Overview
 The Factory Traffic & Bay Interlock System is a Node.js/TypeScript monorepo that models safe coordination of vehicle movement across factory junctions/bays. It handles vehicle telemetry ingestion, priority-aware scheduling, emergency preemption, manual operator control, controller command/acknowledgement simulation, audit logging, SQLite persistence, and a React operator dashboard with real-time SSE updates.
@@ -82,7 +82,7 @@ flowchart LR
 - **On restart:** backend reconstructs services from DB; SSE connections are dropped and clients must reconnect/resync.
 - **Pending transitions/commands:** pending controller commands remain persisted; they are not auto-assumed successful. Recovery/reconciliation requires valid controller confirmation/timeout processing.
 - **Controller state after restart/failure:** do not assume physical signal state. If uncertain, remain `UNKNOWN`/degraded behavior until reconciled.
-- **Manual override expiry:** expiry deadline is persisted; expiry processing is deterministic (service method) and does not silently restore expired overrides.
+- **Manual override expiry:** expiry deadline is persisted; in-process ManualExpiryWorker runs on startup (restart recovery) and polls periodically (MANUAL_EXPIRY_POLL_MS, default 5000ms). Unsafe controller states block automatic return-to-AUTO and remain fail-safe.
 - **SSE:** not durable; on missed/evicted events client receives `system.resync_required` and refetches authoritative REST snapshots.
 
 ## API Documentation
@@ -167,11 +167,11 @@ See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for cov
 **Implemented (with evidence/tests):** domain state machine + safety invariants, SQLite persistence, telemetry ingestion/dedupe/sequence handling, deterministic scheduler + emergency preemption, controller adapter/ACK-NACK-OFFLINE-timeout lifecycle, operator commands + junction management + audit history, React dashboard, SSE realtime updates, concurrency/reliability tests.
 
 **Partial / next steps:**
-- Fully wire every scheduler transition path through controller command issuance + ACK-confirmed actual-state updates end-to-end.
+- Simulated controller adapter requires external ACK posts (POST /api/controller/ack) for progression (no auto-ACK); without ACK, system remains fail-safe.
 - Add Playwright E2E automation (currently not configured).
-- Add explicit expiry/reconciliation background tick (or operator-triggered endpoint) for manual override expiry and pending-command timeout recovery.
 - Add authentication/authorization and audit actor hardening for operator/controller endpoints.
 - Add formal load/perf benchmark capture (p95/throughput) in controlled environment.
+- Add physical PLC integration/reconciliation workflow for real hardware deployments (out of scope).
 
 ## AI/Tool Usage
 - **Tools used:** OpenCode (coding agent), Node.js/npm, TypeScript, Vitest, Vite, Git/GitHub.
