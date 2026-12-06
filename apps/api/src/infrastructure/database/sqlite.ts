@@ -92,6 +92,18 @@ export function applySchema(db: SqliteDatabase): void {
       FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS junction_scheduler_state (
+      junction_id TEXT PRIMARY KEY,
+      active_direction TEXT NULL CHECK (active_direction IN ('NORTH', 'SOUTH', 'EAST', 'WEST') OR active_direction IS NULL),
+      requested_direction TEXT NULL CHECK (requested_direction IN ('NORTH', 'SOUTH', 'EAST', 'WEST') OR requested_direction IS NULL),
+      emergency_mode INTEGER NOT NULL DEFAULT 0 CHECK (emergency_mode IN (0, 1)),
+      emergency_direction TEXT NULL CHECK (emergency_direction IN ('NORTH', 'SOUTH', 'EAST', 'WEST') OR emergency_direction IS NULL),
+      last_decision_at TEXT NULL,
+      last_decision_reason TEXT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_timestamp
       ON vehicle_events (junction_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_sequence

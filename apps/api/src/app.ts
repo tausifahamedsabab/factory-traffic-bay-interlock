@@ -9,30 +9,40 @@ import { openDatabase, type SqliteDatabase } from './infrastructure/database/sql
 import { JunctionRepository } from './infrastructure/repositories/junction.repository.js';
 import { AuditLogRepository } from './infrastructure/repositories/audit-log.repository.js';
 import { TelemetryRepository } from './infrastructure/repositories/telemetry.repository.js';
+import { SchedulerRepository } from './infrastructure/repositories/scheduler.repository.js';
 import { TelemetryService } from './application/services/telemetry.service.js';
+import { JunctionSchedulerService } from './application/services/junction-scheduler.service.js';
+import { JunctionLock } from './application/services/junction-lock.js';
 
 export interface CreateAppOptions {
   db?: SqliteDatabase;
   telemetryService?: TelemetryService;
+  schedulerService?: JunctionSchedulerService;
 }
 
 export interface CreateAppResult {
   app: express.Express;
   db: SqliteDatabase;
   telemetryService: TelemetryService;
+  schedulerService: JunctionSchedulerService;
 }
 
 export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const db = options.db ?? openDatabase({ filename: env.DB_PATH });
 
+  const junctionRepository = new JunctionRepository(db);
+  const auditLogRepository = new AuditLogRepository(db);
+  const telemetryRepository = new TelemetryRepository(db);
+  const schedulerRepository = new SchedulerRepository(db);
+  const lock = new JunctionLock();
+
   const telemetryService =
     options.telemetryService ??
-    (() => {
-      const junctionRepository = new JunctionRepository(db);
-      const auditLogRepository = new AuditLogRepository(db);
-      const telemetryRepository = new TelemetryRepository(db);
-      return new TelemetryService(telemetryRepository, junctionRepository, auditLogRepository);
-    })();
+    new TelemetryService(telemetryRepository, junctionRepository, auditLogRepository);
+
+  const schedulerService =
+    options.schedulerService ??
+    new JunctionSchedulerService(junctionRepository, schedulerRepository, auditLogRepository, lock);
 
   const app = express();
 
@@ -52,7 +62,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   });
 
   app.use('/api', healthRouter);
-  app.use('/api', createTelemetryRouter(telemetryService));
+  app.use('/api', createTelemetryRouter(telemetryService, schedulerService));
   app.use('/api', createJunctionsRouter(telemetryService));
 
   app.use((_req, res) => {
@@ -85,10 +95,11 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
-  return { app, db, telemetryService };
+  return { app, db, telemetryService, schedulerService };
 }
 
 const defaultApp = createApp();
 export const app = defaultApp.app;
 export const db = defaultApp.db;
 export const telemetryService = defaultApp.telemetryService;
+export const schedulerService = defaultApp.schedulerService;
