@@ -2,6 +2,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
+import { isAllowedCorsOrigin, parseConfiguredOrigins } from './config/cors-origin.js';
 import { healthRouter } from './routes/health.routes.js';
 import { createTelemetryRouter } from './routes/telemetry.routes.js';
 import { createJunctionsRouter } from './routes/junctions.routes.js';
@@ -130,9 +131,12 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
   app.disable('x-powered-by');
   app.use(helmet());
+  const configuredCorsOrigins = parseConfiguredOrigins(env.CORS_ORIGIN);
   app.use(
     cors({
-      origin: env.CORS_ORIGIN,
+      origin: (origin, callback) => {
+        callback(null, isAllowedCorsOrigin(origin, configuredCorsOrigins));
+      },
     }),
   );
   app.use(express.json({ limit: '1mb' }));

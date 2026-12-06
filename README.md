@@ -136,7 +136,7 @@ See [`.env.example`](.env.example).
 Backend (`apps/api`):
 - `NODE_ENV` (`development|test|production`, default `development`)
 - `PORT` (default `4000`)
-- `CORS_ORIGIN` (default `http://localhost:5173`)
+- `CORS_ORIGIN` (default `http://localhost:5173`; comma-separated exact origins allowed in production, e.g. `https://factory-traffic-bay-interlock.vercel.app` — Vercel preview origins for this project/account are allowed automatically, no wildcard)
 - `DB_PATH` (default `./data/factory-traffic.db`)
 - `MANUAL_EXPIRY_POLL_MS` (default `5000`, minimum `250`; manual-override expiry worker poll interval)
 
