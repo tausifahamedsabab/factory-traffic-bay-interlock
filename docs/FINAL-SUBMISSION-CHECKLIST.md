@@ -31,7 +31,7 @@
 | Multi-junction management | Junction create/list/detail APIs (`junctions.routes.ts`), per-junction lock/state isolation | PASS | GUI multi-junction screenshot not captured |
 | Audit history | `audit_logs` persistence + history endpoint (`/api/junctions/:id/history`) + tests/usage in services | PASS | None |
 | SSE real-time updates | In-memory event bus + SSE endpoint `/api/events/stream` (`realtime/event-bus.ts`, `realtime/sse.ts`), tests (`sse.test.ts`) | PASS | Replay buffer is in-memory/bounded (not durable) |
-| Frontend operational dashboard | React dashboard (`apps/web/src/App.tsx`) with junctions, queues, telemetry, operator controls, controller status, audit history, SSE client | PARTIAL | Playwright smoke test passed (dashboard rendered, REST/SSE 200, no console errors); real screenshots still not committed |
+| Frontend operational dashboard | React dashboard (`apps/web/src/App.tsx`) with junctions, queues, telemetry, operator controls, controller status, audit history, SSE client | PASS (code/build + smoke verified) | Playwright smoke (isolated clean browser tab, 2026-12-07 local): dashboard rendered, SSE CONNECTED/API Connected, desired-vs-actual pending state visible, 0 console errors, API requests 200. Real screenshots exist under `docs/screenshots/qa/` (file index reconciled in `docs/screenshots/README.md`). |
 | Stress and concurrency testing | Vitest concurrency/reliability tests (`reliability/concurrency.stress.test.ts`, `multi-junction-isolation.test.ts`, `safety-invariants.suite.test.ts`) + stress runner (`apps/api/scripts/stress-telemetry.mjs`) | PASS | No formal p95 latency benchmark artifact |
 
 ## Documentation / Submission Checks
@@ -41,8 +41,8 @@
 | README required sections present | `README.md` headings include Architecture & Concurrency Strategy, Scheduling & State Machine, Crash Recovery Protocol, Assumptions/Questions/Requirement Issues, Implementation Status & Next Steps, AI/Tool Usage | PASS | Minor: duplicate "Controller integration note" section near end (non-blocking) |
 | README links/files exist | `docs/API.md`, `.env.example`, `docs/TESTING-AND-RELIABILITY.md`, `docs/screenshots/README.md` resolve | PASS | None |
 | Docs present | `docs/` contains API/architecture/safety/controller/scheduler/testing/review docs | PASS | None |
-| Screenshot gallery/images | `docs/screenshots/README.md` exists; no PNG/JPG screenshots present | FAIL (missing evidence) | Capture real screenshots manually and commit them |
-| GUI browser demo evidence | Playwright smoke run against a running API: dashboard rendered, `/api/junctions`, `/api/junctions/j-1`, and `/api/controller/junctions/j-1/status` returned 200, zero console errors | PARTIAL | Capture/commit screenshots; repeat as a formal E2E script if required |
+| Screenshot gallery/images | `docs/screenshots/README.md` indexes actual committed screenshots in `docs/screenshots/qa/` (16 PNG files present; valid PNG dimensions/sizes inspected) | PASS (evidence present) | Pixel-level visual re-authentication not performed in this terminal audit; filenames/descriptions reconciled to actual files |
+| GUI browser demo evidence | Isolated Playwright smoke session (2026-12-07, clean browser tab, throwaway DB): dashboard rendered, `SSE CONNECTED`, `API Connected`, desired YELLOW / actual GREEN pending state visible; console errors 0; `/api/junctions` returned 200 | PARTIAL | Not full E2E (no fault-injected SSE reconnect, no end-to-end operator/emergency flow script, no screenshot-baseline automation) |
 
 ## Clean-clone reproducibility (GitHub `main`)
 
@@ -71,9 +71,9 @@ Performed in: `E:\Temp\opencode\final-audit-clone2` (fresh clone)
 ## Final verdict
 **READY WITH DOCUMENTED LIMITATIONS**
 
-### Blockers / remaining manual actions
-1. Capture real GUI screenshots from running app (Windows Snipping Tool) using `docs/screenshots/README.md` checklist; commit images.
-2. Optional: turn the completed Playwright smoke run into a committed E2E script; a manual browser walkthrough is no longer strictly required for basic render/API verification.
+### Remaining manual actions (optional)
+1. Optional: perform pixel-level human visual review of committed screenshots against a live run (files were verified as valid PNGs with expected dimensions; not pixel-authenticated in this terminal audit).
+2. Optional: turn the isolated Playwright smoke run into a committed E2E script (no fault-injected SSE reconnect / full operator-emergency flow automated).
 3. Optional: remove duplicate "Controller integration note" section in README.
 
 ### Non-blocking documented limitations
@@ -83,3 +83,4 @@ Performed in: `E:\Temp\opencode\final-audit-clone2` (fresh clone)
 - No authN/authZ/rate limiting.
 - No formal p95 benchmark artifact.
 - SSE replay is in-memory/bounded (not durable).
+- Graceful shutdown handlers are implemented (`SIGINT`/`SIGTERM` -> `stopRuntime()` + server/DB close), but Windows signal delivery via `proc.kill('SIGTERM'/'SIGINT')` did not invoke the handler in a runtime probe (process exited by signal). This is documented as a Windows verification limitation; no reproducible application-code shutdown defect was found.

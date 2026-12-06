@@ -17,10 +17,12 @@ This repository is an **assessment implementation with a simulated controller ad
 - React/Vite dashboard for junction status, queues, telemetry simulation, operator controls, controller simulation, and audit history.
 
 ## Screenshots / Demo
-No fabricated screenshots are included. To capture real screenshots locally:
+Real GUI screenshots are included under [`docs/screenshots/qa/`](docs/screenshots/qa/) (QA and fix-verification captures). See [`docs/screenshots/README.md`](docs/screenshots/README.md) for the screenshot index and capture notes.
+
+To reproduce locally:
 1. Start API and web (`npm run dev`).
 2. Open `http://localhost:5173`.
-3. Capture Overview, Junction Detail (desired vs actual), Telemetry, Operator Controls, and Audit History.
+3. Review Overview, Junction Detail (desired vs actual), Telemetry, Operator Controls, and Audit History.
 
 ## Technology Stack
 - **Backend:** Node.js, Express 5, TypeScript (ESM, strict), Zod, better-sqlite3, Vitest
@@ -162,6 +164,7 @@ See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for cov
 - **SSE durability:** best-effort replay from bounded in-memory buffer only; `system.resync_required` triggers snapshot refetch.
 - **AuthN/AuthZ:** not implemented. Operator/command endpoints should be protected before real deployment.
 - **No Redis/message broker** by design constraint.
+- **Graceful shutdown (Windows):** SIGINT/SIGTERM handlers are implemented (`server.ts` calls `stopRuntime()` and closes server/DB), but a Windows process-signal probe using `proc.kill('SIGTERM'/'SIGINT')` did not invoke the handler (process exited by signal). This was recorded as a platform signal-delivery verification limitation, not a confirmed shutdown code defect.
 
 ## Implementation Status & Next Steps
 **Implemented (with evidence/tests):** domain state machine + safety invariants, SQLite persistence, telemetry ingestion/dedupe/sequence handling, deterministic scheduler + emergency preemption, controller adapter/ACK-NACK-OFFLINE-timeout lifecycle, operator commands + junction management + audit history, React dashboard, SSE realtime updates, concurrency/reliability tests.
