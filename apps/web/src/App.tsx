@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import './App.css';
 import { api, ApiError } from './lib/api';
+import { realtimeClient, type SseConnectionStatus } from './lib/sse';
 import type {
   AuditLog,
   ControllerStatusResponse,
@@ -151,6 +152,8 @@ export default function App() {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [connection, setConnection] = useState<'connected' | 'degraded' | 'offline'>('offline');
+  const [sseStatus, setSseStatus] = useState<SseConnectionStatus>('DISCONNECTED');
+  const [lastEventAt, setLastEventAt] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [clock, setClock] = useState(new Date());
 
@@ -195,6 +198,8 @@ export default function App() {
   const [auditError, setAuditError] = useState<string | null>(null);
 
   const selected = useMemo(() => junctions.find((j) => j.id === selectedId) ?? null, [junctions, selectedId]);
+  const selectedIdRef = useRef(selectedId);
+  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
 
   const loadJunctions = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -236,6 +241,10 @@ export default function App() {
     }
   }, []);
 
+  const loadJunctionsRef = useRef(loadJunctions);
+  const loadDetailRef = useRef(loadDetail);
+  useEffect(() => { loadJunctionsRef.current = loadJunctions; loadDetailRef.current = loadDetail; }, [loadJunctions, loadDetail]);
+
   useEffect(() => { void loadJunctions(); }, []); // initial
   useEffect(() => { const t = window.setInterval(() => setClock(new Date()), 1000); return () => window.clearInterval(t); }, []);
   useEffect(() => { const ctrl = new AbortController(); void loadDetail(selectedId, ctrl.signal); return () => ctrl.abort(); }, [selectedId, loadDetail]);
@@ -247,11 +256,36 @@ export default function App() {
       if (cancelled) return;
       await loadJunctions();
       if (selectedId) await loadDetail(selectedId);
-      if (!cancelled) timer = window.setTimeout(tick, 5000);
+      if (!cancelled) timer = window.setTimeout(tick, 30000); // low-frequency fallback; SSE drives live updates
     };
-    timer = window.setTimeout(tick, 5000);
+    timer = window.setTimeout(tick, 30000);
     return () => { cancelled = true; if (timer) window.clearTimeout(timer); };
   }, [loadJunctions, loadDetail, selectedId]);
+
+  useEffect(() => {
+    const offStatus = realtimeClient.onStatus(setSseStatus);
+    const offEvent = realtimeClient.onEvent((evt) => {
+      setLastEventAt(evt.timestamp || new Date().toISOString());
+      const sid = selectedIdRef.current;
+      if (evt.event_type === 'system.resync_required') {
+        void loadJunctionsRef.current();
+        if (sid) void loadDetailRef.current(sid);
+        return;
+      }
+      if (evt.event_type !== 'system.connected') {
+        void loadJunctionsRef.current();
+        if (sid && (!evt.junction_id || evt.junction_id === sid)) {
+          void loadDetailRef.current(sid);
+        }
+      }
+    });
+    realtimeClient.connect();
+    return () => {
+      offEvent();
+      offStatus();
+      realtimeClient.disconnect();
+    };
+  }, []);
 
   const summary = useMemo(() => {
     const total = junctions.length;
@@ -384,6 +418,9 @@ export default function App() {
   const pendingCommand = controller?.pendingCommands?.[0] ?? null;
   const pending = !!pendingCommand || (detail ? detail.desiredState !== detail.actualState : false);
   const connectionLabel = connection === 'connected' ? 'Connected' : connection === 'degraded' ? 'Degraded' : 'Offline';
+  const sseLabel = sseStatus === 'CONNECTED' ? 'CONNECTED' : sseStatus === 'RECONNECTING' ? 'RECONNECTING' : 'DISCONNECTED';
+  const sseDot = sseStatus === 'CONNECTED' ? 'dot-ok' : sseStatus === 'RECONNECTING' ? 'dot-warn' : 'dot-danger';
+  const stale = sseStatus !== 'CONNECTED';
 
   return (
     <div className="app-shell">
@@ -425,7 +462,10 @@ export default function App() {
                 {junctions.map((j) => <option key={j.id} value={j.id}>{j.name} ({j.id})</option>)}
               </select>
             </label>
-            <div className="topbar-pill"><span className={`dot ${connection === 'connected' ? 'dot-ok' : connection === 'degraded' ? 'dot-warn' : 'dot-danger'}`} />Backend {connectionLabel}</div>
+            <div className="topbar-pill" title={lastEventAt ? `Last event: ${fmtTime(lastEventAt)}` : 'No events received yet'}>
+              <span className={`dot ${sseDot}`} />SSE {sseLabel}{stale ? ' (stale data possible)' : ''}
+            </div>
+            <div className="topbar-pill"><span className={`dot ${connection === 'connected' ? 'dot-ok' : connection === 'degraded' ? 'dot-warn' : 'dot-danger'}`} />API {connectionLabel}</div>
             <div className="topbar-pill"><ServerCog size={14} />Controllers: {summary.degraded} issue(s)</div>
             <div className="topbar-pill mono"><Clock3 size={14} />{clock.toLocaleTimeString()}</div>
           </div>
@@ -433,6 +473,15 @@ export default function App() {
 
         <main className="content">
           {globalError && <div className="banner banner-error"><AlertTriangle size={16} /><span>{globalError}</span><button className="btn btn-ghost" onClick={() => void loadJunctions()}>Retry</button></div>}
+          {sseStatus !== 'CONNECTED' && (
+            <div className={`banner ${sseStatus === 'RECONNECTING' ? 'banner-warn' : 'banner-error'}`}>
+              <AlertTriangle size={16} />
+              <span>
+                Real-time stream {sseLabel}. Showing last known data{lastEventAt ? ` (last event: ${fmtTime(lastEventAt)})` : ''}. Data may be stale until reconnected.
+              </span>
+              {sseStatus === 'DISCONNECTED' && <button className="btn btn-ghost" onClick={() => { realtimeClient.connect(); void loadJunctions(); if (selectedId) void loadDetail(selectedId); }}>Reconnect</button>}
+            </div>
+          )}
 
           {page === 'overview' && (
             <div className="page-stack">

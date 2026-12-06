@@ -8,6 +8,7 @@ import { ControllerCommandRepository } from '../../infrastructure/repositories/c
 import { SchedulerRepository } from '../../infrastructure/repositories/scheduler.repository.js';
 import { JunctionLock } from './junction-lock.js';
 import { requestSignalPhaseChange } from '../../domain/state-machine/junction-transition.js';
+import type { RealtimeEventBus } from '../../realtime/event-bus.js';
 
 export interface ManualGreenRequestInput {
   junctionId: string;
@@ -48,6 +49,7 @@ export class OperatorControlService {
     private readonly schedulerRepository: SchedulerRepository,
     private readonly lock: JunctionLock,
     private readonly config: { minManualSeconds?: number; maxManualSeconds?: number } = {},
+    private readonly eventBus?: RealtimeEventBus,
   ) {}
 
   getJunction(junctionId: string): Junction {
@@ -240,6 +242,8 @@ export class OperatorControlService {
           metadata: { direction: current.direction, requestId: current.requestId, expiredAt: current.expiresAt, mode: 'AUTO' },
           createdAt: nowIso,
         });
+        this.eventBus?.publish({ event_type: 'operator.manual_expired', junction_id: item.junctionId, data: { requestId: current.requestId, direction: current.direction, expiredAt: current.expiresAt } });
+        this.eventBus?.publish({ event_type: 'junction.updated', junction_id: item.junctionId, data: { mode: 'AUTO' } });
         results.push({ junctionId: item.junctionId, expired: true });
       });
     }

@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { isDomainError } from '../domain/errors/domain-error.js';
 import type { TelemetryService } from '../application/services/telemetry.service.js';
 import type { JunctionSchedulerService } from '../application/services/junction-scheduler.service.js';
+import type { RealtimeEventBus } from '../realtime/event-bus.js';
 import { telemetryEventSchema } from './telemetry.schemas.js';
 
 export function createTelemetryRouter(
   telemetryService: TelemetryService,
   schedulerService?: JunctionSchedulerService,
+  eventBus?: RealtimeEventBus,
 ): Router {
   const router = Router();
 
@@ -44,6 +46,17 @@ export function createTelemetryRouter(
           },
           new Date(),
         );
+      }
+
+      if (!result.duplicate && eventBus) {
+        eventBus.publish({ event_type: 'telemetry.received', junction_id: result.event.junctionId, data: { eventId: result.event.eventId, eventType: result.event.eventType, vehicleId: result.event.vehicleId, vehicleType: result.event.vehicleType, direction: result.event.direction, sequenceNo: result.event.sequenceNo } });
+        eventBus.publish({ event_type: 'queue.updated', junction_id: result.event.junctionId, data: { direction: result.queue?.direction ?? result.event.direction, vehicleId: result.event.vehicleId, action: result.queue?.action ?? null, queueLengthForDirection: result.queue?.queueLengthForDirection ?? null } });
+        if (parsed.data.event_type === 'VEHICLE_ARRIVED' && parsed.data.vehicle_type === 'EMERGENCY') {
+          eventBus.publish({ event_type: 'emergency.activated', junction_id: result.event.junctionId, data: { vehicleId: result.event.vehicleId, direction: result.event.direction, eventId: result.event.eventId } });
+        }
+        if (scheduler) {
+          eventBus.publish({ event_type: 'scheduler.decision', junction_id: result.event.junctionId, data: { message: scheduler.message, transition: scheduler.transition ?? null } });
+        }
       }
 
       if (result.duplicate) {

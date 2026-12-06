@@ -7,6 +7,7 @@ import type {
 import { AuditLogRepository } from '../../infrastructure/repositories/audit-log.repository.js';
 import { JunctionRepository } from '../../infrastructure/repositories/junction.repository.js';
 import { TelemetryRepository } from '../../infrastructure/repositories/telemetry.repository.js';
+import type { RealtimeEventBus } from '../../realtime/event-bus.js';
 
 export const VEHICLE_PRIORITY: Record<VehicleType, number> = {
   EMERGENCY: 100,
@@ -87,6 +88,7 @@ export class TelemetryService {
     private readonly dbTelemetryRepo: TelemetryRepository,
     private readonly junctionRepository: JunctionRepository,
     private readonly auditLogRepository: AuditLogRepository,
+    private readonly eventBus?: RealtimeEventBus,
   ) {}
 
   processEvent(input: TelemetryEventInput, now: Date = new Date()): TelemetryProcessingResult {

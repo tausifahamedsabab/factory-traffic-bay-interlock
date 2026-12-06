@@ -4,6 +4,7 @@ import type { TelemetryService } from '../application/services/telemetry.service
 import type { JunctionRepository } from '../infrastructure/repositories/junction.repository.js';
 import type { AuditLogRepository } from '../infrastructure/repositories/audit-log.repository.js';
 import type { OperatorControlService } from '../application/services/operator-control.service.js';
+import type { RealtimeEventBus } from '../realtime/event-bus.js';
 import { createJunctionSchema, historyQuerySchema, operatorCommandSchema } from './operator.schemas.js';
 
 export interface JunctionRoutesDeps {
@@ -11,10 +12,11 @@ export interface JunctionRoutesDeps {
   junctionRepository: JunctionRepository;
   auditLogRepository: AuditLogRepository;
   operatorControlService: OperatorControlService;
+  eventBus?: RealtimeEventBus;
 }
 
 export function createJunctionsRouter(deps: JunctionRoutesDeps): Router {
-  const { telemetryService, junctionRepository, auditLogRepository, operatorControlService } = deps;
+  const { telemetryService, junctionRepository, auditLogRepository, operatorControlService, eventBus } = deps;
   const router = Router();
 
   router.post('/junctions', (req, res) => {
@@ -37,6 +39,7 @@ export function createJunctionsRouter(deps: JunctionRoutesDeps): Router {
         controllerStatus: 'UNKNOWN', // not assumed connected
       }, new Date(now));
       auditLogRepository.create({ junctionId: junction.id, eventType: 'JUNCTION_CREATED', description: `Junction ${junction.id} created.`, metadata: { name: junction.name, mode: junction.mode, controllerStatus: junction.controllerStatus, configuration: parsed.data.configuration }, createdAt: now });
+      eventBus?.publish({ event_type: 'junction.created', junction_id: junction.id, data: { id: junction.id, name: junction.name, mode: junction.mode, controllerStatus: junction.controllerStatus } });
       return res.status(201).json({ status: 'ok', data: junction });
     } catch (error) {
       if (isDomainError(error)) return res.status(409).json({ error: { code: error.code, message: error.message, details: error.details ?? null } });
@@ -95,6 +98,16 @@ export function createJunctionsRouter(deps: JunctionRoutesDeps): Router {
             reason: cmd.reason,
             requestId: cmd.request_id,
           }, new Date());
+      if (result.status !== 'duplicate') {
+        if (cmd.command === 'MANUAL_GREEN_REQUEST') {
+          eventBus?.publish({ event_type: 'operator.manual_requested', junction_id: req.params.id, data: { direction: cmd.direction, operatorId: cmd.operator_id, expiresAt: result.manualOverride?.expiresAt ?? null } });
+          eventBus?.publish({ event_type: 'signal.transition.started', junction_id: req.params.id, data: { source: 'operator_manual_request' } });
+          eventBus?.publish({ event_type: 'junction.updated', junction_id: req.params.id, data: { mode: result.junction.mode, desiredState: result.junction.desiredState, actualState: result.junction.actualState } });
+        } else {
+          eventBus?.publish({ event_type: 'operator.automatic_requested', junction_id: req.params.id, data: { operatorId: cmd.operator_id } });
+          eventBus?.publish({ event_type: 'junction.updated', junction_id: req.params.id, data: { mode: result.junction.mode, desiredState: result.junction.desiredState, actualState: result.junction.actualState } });
+        }
+      }
       return res.status(result.status === 'duplicate' ? 200 : 201).json({ status: result.status, message: result.message, data: result });
     } catch (error) {
       if (isDomainError(error)) {
