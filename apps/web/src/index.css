@@ -1,55 +1,60 @@
-﻿@import "tailwindcss";
+﻿@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap');
+@import "tailwindcss";
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* Premium dark industrial control-room (default) */
-  --background: oklch(0.19 0.005 260);
-  --foreground: oklch(0.93 0.005 260);
-  --card: oklch(0.23 0.006 260);
-  --card-foreground: oklch(0.93 0.005 260);
-  --popover: oklch(0.24 0.006 260);
-  --popover-foreground: oklch(0.93 0.005 260);
-  --primary: oklch(0.72 0.11 165);
-  --primary-foreground: oklch(0.18 0.01 165);
-  --secondary: oklch(0.28 0.006 260);
-  --secondary-foreground: oklch(0.9 0.005 260);
-  --muted: oklch(0.28 0.006 260);
-  --muted-foreground: oklch(0.7 0.01 260);
-  --accent: oklch(0.3 0.008 260);
-  --accent-foreground: oklch(0.95 0.005 260);
-  --destructive: oklch(0.62 0.18 28);
-  --destructive-foreground: oklch(0.98 0.01 28);
-  --border: oklch(0.36 0.008 260);
-  --input: oklch(0.32 0.008 260);
-  --ring: oklch(0.72 0.11 165);
-  --chart-1: oklch(0.72 0.11 165);
-  --chart-2: oklch(0.78 0.14 80);
-  --chart-3: oklch(0.66 0.16 28);
-  --chart-4: oklch(0.7 0.08 230);
-  --chart-5: oklch(0.76 0.06 260);
-  --radius: 0.375rem;
+  /* Bright premium industrial SaaS light theme */
+  --background: #f6f8fc;
+  --foreground: #172033;
+  --card: #ffffff;
+  --card-foreground: #172033;
+  --popover: #ffffff;
+  --popover-foreground: #172033;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #1e293b;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #eef4ff;
+  --accent-foreground: #1d4ed8;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #dbe3ee;
+  --ring: #2563eb;
+  --chart-1: #2563eb;
+  --chart-2: #16a34a;
+  --chart-3: #d97706;
+  --chart-4: #7c3aed;
+  --chart-5: #0891b2;
+  --radius: 0.625rem;
 
-  /* Industrial status tokens */
-  --status-ok: oklch(0.72 0.16 152);
-  --status-ok-muted: oklch(0.72 0.16 152 / 0.14);
-  --status-warning: oklch(0.8 0.14 85);
-  --status-warning-muted: oklch(0.8 0.14 85 / 0.14);
-  --status-danger: oklch(0.66 0.18 28);
-  --status-danger-muted: oklch(0.66 0.18 28 / 0.14);
-  --status-info: oklch(0.72 0.1 235);
-  --status-info-muted: oklch(0.72 0.1 235 / 0.14);
+  /* Status tokens */
+  --status-ok: #16a34a;
+  --status-ok-muted: rgba(22, 163, 74, 0.1);
+  --status-warning: #d97706;
+  --status-warning-muted: rgba(217, 119, 6, 0.1);
+  --status-danger: #dc2626;
+  --status-danger-muted: rgba(220, 38, 38, 0.1);
+  --status-info: #2563eb;
+  --status-info-muted: rgba(37, 99, 235, 0.1);
 
-  /* Surface ladder (graphite) */
-  --surface-0: oklch(0.17 0.005 260);
-  --surface-1: oklch(0.2 0.006 260);
-  --surface-2: oklch(0.24 0.006 260);
-  --surface-3: oklch(0.28 0.007 260);
+  /* Surface ladder */
+  --surface-0: #ffffff;
+  --surface-1: #f8fafc;
+  --surface-2: #f1f5f9;
+  --surface-3: #eaf0f7;
 
   /* Typography */
-  --font-sans: "IBM Plex Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: "IBM Plex Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.02);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06), 0 2px 6px rgba(15, 23, 42, 0.03);
+  --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.08), 0 4px 10px rgba(15, 23, 42, 0.04);
 }
 
 @theme inline {
@@ -91,8 +96,8 @@
   --color-surface-3: var(--surface-3);
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
-  --radius-lg: calc(var(--radius) + 2px);
-  --radius-xl: calc(var(--radius) + 6px);
+  --radius-lg: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 8px);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 }
@@ -103,7 +108,7 @@
   }
 
   html {
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   body {
@@ -112,8 +117,9 @@
     min-width: 320px;
     min-height: 100vh;
     background-image:
-      linear-gradient(to bottom, oklch(0.22 0.006 260 / 0.35), transparent 18rem),
-      radial-gradient(ellipse 70% 40% at 50% -10%, oklch(0.35 0.02 200 / 0.18), transparent 70%);
+      radial-gradient(ellipse 60% 40% at 10% -5%, rgba(37, 99, 235, 0.08), transparent 60%),
+      radial-gradient(ellipse 50% 35% at 90% 0%, rgba(124, 58, 237, 0.06), transparent 55%),
+      linear-gradient(180deg, #f8faff 0%, #f6f8fc 100%);
   }
 
   #root {
@@ -127,5 +133,10 @@
 
   code, pre, kbd, samp {
     @apply font-mono;
+  }
+
+  ::selection {
+    background: rgba(37, 99, 235, 0.16);
+    color: #0f172a;
   }
 }

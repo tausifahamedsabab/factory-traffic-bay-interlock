@@ -102,7 +102,7 @@ function StatusBadge({ value }: { value: string }) {
   return <span className={`status-badge ${badgeTone(value)}`}>{value}</span>;
 }
 
-function StatCard({ label, value, icon: Icon, tone = 'tone-neutral' }: { label: string; value: string | number; icon: typeof Activity; tone?: string }) {
+function StatCard({ label, value, icon: Icon, tone = 'tone-neutral', meta }: { label: string; value: string | number; icon: typeof Activity; tone?: string; meta?: string }) {
   return (
     <div className="panel stat-card">
       <div className="stat-top">
@@ -110,6 +110,7 @@ function StatCard({ label, value, icon: Icon, tone = 'tone-neutral' }: { label: 
         <span className={`stat-icon ${tone}`}><Icon size={16} /></span>
       </div>
       <div className="stat-value">{value}</div>
+      {meta && <div className="stat-meta">{meta}</div>}
     </div>
   );
 }
@@ -549,7 +550,7 @@ export default function App() {
               <span className={`dot ${sseDot}`} />SSE {sseLabel}{stale ? ' (stale data possible)' : ''}
             </div>
             <div className="topbar-pill"><span className={`dot ${connection === 'connected' ? 'dot-ok' : connection === 'degraded' ? 'dot-warn' : 'dot-danger'}`} />API {connectionLabel}</div>
-            <div className="topbar-pill"><ServerCog size={14} />Controllers: {summary.degraded} issue(s)</div>
+            <div className="topbar-pill"><ServerCog size={14} />Controller issues: {summary.degraded}</div>
             <div className="topbar-pill mono"><Clock3 size={14} />{clock.toLocaleTimeString()}</div>
           </div>
         </header>
@@ -569,14 +570,14 @@ export default function App() {
           {page === 'overview' && (
             <div className="page-stack">
               <div className="stats-grid">
-                <StatCard label="Total Junctions" value={summary.total} icon={Factory} tone="tone-info" />
-                <StatCard label="Controllers Online" value={summary.active} icon={CheckCircle2} tone="tone-ok" />
-                <StatCard label="Manual / Transition" value={summary.manualOrTransition} icon={Siren} tone="tone-warn" />
-                <StatCard label="Degraded / Offline / Unknown" value={summary.degraded} icon={AlertTriangle} tone={summary.degraded ? 'tone-danger' : 'tone-ok'} />
+                <StatCard label="Total Junctions" value={summary.total} icon={Factory} tone="tone-info" meta="Configured traffic/bay junctions" />
+                <StatCard label="Controllers Online" value={summary.active} icon={CheckCircle2} tone="tone-ok" meta="Healthy controller connections" />
+                <StatCard label="Manual / Transition" value={summary.manualOrTransition} icon={Siren} tone="tone-warn" meta="Needs operator awareness" />
+                <StatCard label="Degraded / Offline / Unknown" value={summary.degraded} icon={AlertTriangle} tone={summary.degraded ? 'tone-danger' : 'tone-ok'} meta="Controllers requiring attention" />
               </div>
               <div className="section-head">
                 <div>
-                  <h2>Junction status</h2>
+                  <div className="section-kicker">Live operations</div><h2>Junction status</h2>
                   <p className="muted">Real backend state. Click a junction to inspect and control.</p>
                 </div>
                 <button className="btn" onClick={() => void loadJunctions()}><RefreshCw size={14} />Refresh</button>
@@ -617,7 +618,7 @@ export default function App() {
           {page === 'junctions' && (
             <div className="page-stack">
               <div className="section-head">
-                <div><h2>Junction detail</h2><p className="muted">Desired vs actual state is shown separately. Actual is confirmed state only.</p></div>
+                <div><div className="section-kicker">Inspection</div><h2>Junction detail</h2><p className="muted">Desired vs actual state is shown separately. Actual is confirmed state only.</p></div>
                 <div className="inline-actions">
                   <button className="btn" onClick={() => void loadDetail(selectedId)} disabled={!selectedId || loadingDetail}><RefreshCw size={14} />Refresh</button>
                 </div>
@@ -712,7 +713,7 @@ export default function App() {
           {page === 'controls' && (
             <div className="page-stack">
               <div className="section-head">
-                <div><h2>Operator controls</h2><p className="muted">Sends real backend commands. Manual commands are intent-only (no raw signal states).</p></div>
+                <div><div className="section-kicker">Safe control</div><h2>Operator controls</h2><p className="muted">Sends real backend commands. Manual commands are intent-only (no raw signal states).</p></div>
               </div>
               {!selectedId && <div className="panel empty">Select a junction.</div>}
               {detail && (
@@ -762,7 +763,7 @@ export default function App() {
           {page === 'telemetry' && (
             <div className="page-stack">
               <div className="section-head">
-                <div><h2>Telemetry simulation</h2><p className="muted">Send real telemetry events to the selected junction. Queue counts update only after backend confirmation.</p></div>
+                <div><div className="section-kicker">Event ingestion</div><h2>Telemetry simulation</h2><p className="muted">Send real telemetry events to the selected junction. Queue counts update only after backend confirmation.</p></div>
               </div>
               {!selectedId && <div className="panel empty">Select a junction.</div>}
               {selectedId && (
@@ -798,7 +799,7 @@ export default function App() {
           {page === 'audit' && (
             <div className="page-stack">
               <div className="section-head">
-                <div><h2>Audit history</h2><p className="muted">Immutable backend audit records for the selected junction.</p></div>
+                <div><div className="section-kicker">Traceability</div><h2>Audit history</h2><p className="muted">Immutable backend audit records for the selected junction.</p></div>
                 <button className="btn" onClick={() => void loadAudit(true)} disabled={!selectedId || auditBusy}><RefreshCw size={14} />Query</button>
               </div>
               {!selectedId && <div className="panel empty">Select a junction.</div>}
@@ -844,7 +845,7 @@ export default function App() {
 
           {page === 'settings' && (
             <div className="page-stack">
-              <div className="section-head"><div><h2>System settings</h2><p className="muted">Runtime configuration and integration status.</p></div></div>
+              <div className="section-head"><div><div className="section-kicker">Configuration</div><h2>System settings</h2><p className="muted">Runtime configuration and integration status.</p></div></div>
               <div className="panel">
                 <div className="kv">
                   <div><span className="meta-label">Frontend API base URL</span><div className="mono">{(import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api (Vite proxy to localhost:4000)'}</div></div>
