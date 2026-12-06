@@ -6,7 +6,12 @@ export type DomainErrorCode =
   | 'INVALID_JUNCTION_STATE'
   | 'CONTROLLER_UNSAFE'
   | 'TRANSITION_IN_PROGRESS'
-  | 'TRANSITION_NOT_DUE';
+  | 'TRANSITION_NOT_DUE'
+  | 'DUPLICATE_EVENT'
+  | 'STALE_SEQUENCE_NUMBER'
+  | 'VEHICLE_NOT_QUEUED'
+  | 'VEHICLE_ALREADY_QUEUED'
+  | 'QUEUE_INVARIANT_VIOLATION';
 
 export class DomainError extends Error {
   public readonly code: DomainErrorCode;

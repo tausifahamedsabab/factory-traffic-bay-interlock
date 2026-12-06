@@ -82,6 +82,16 @@ export function applySchema(db: SqliteDatabase): void {
       UNIQUE (junction_id, vehicle_id)
     );
 
+    CREATE TABLE IF NOT EXISTS vehicle_sequence_state (
+      junction_id TEXT NOT NULL,
+      vehicle_id TEXT NOT NULL,
+      last_sequence_no INTEGER NOT NULL,
+      last_event_id TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (junction_id, vehicle_id),
+      FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_timestamp
       ON vehicle_events (junction_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_sequence

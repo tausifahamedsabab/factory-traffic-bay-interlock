@@ -1,12 +1,19 @@
 export const VEHICLE_DIRECTIONS = ['NORTH', 'SOUTH', 'EAST', 'WEST'] as const;
 export type VehicleDirection = (typeof VEHICLE_DIRECTIONS)[number];
 
+export const VEHICLE_TYPES = ['EMERGENCY', 'TRUCK', 'FORKLIFT', 'EMPLOYEE_VEHICLE'] as const;
+export type VehicleType = (typeof VEHICLE_TYPES)[number];
+
+export const TELEMETRY_EVENT_TYPES = ['VEHICLE_ARRIVED', 'VEHICLE_CLEARED'] as const;
+export type TelemetryEventType = (typeof TELEMETRY_EVENT_TYPES)[number];
+
 export const VEHICLE_EVENT_TYPES = [
   'APPROACH',
   'ENTER',
   'EXIT',
   'QUEUE_JOIN',
   'QUEUE_LEAVE',
+  ...TELEMETRY_EVENT_TYPES,
 ] as const;
 export type VehicleEventType = (typeof VEHICLE_EVENT_TYPES)[number];
 
@@ -32,4 +39,12 @@ export interface JunctionQueueEntry {
   priority: number;
   sequenceNo: number;
   arrivedAt: string;
+}
+
+export interface VehicleSequenceState {
+  junctionId: string;
+  vehicleId: string;
+  lastSequenceNo: number;
+  lastEventId: string;
+  updatedAt: string;
 }
