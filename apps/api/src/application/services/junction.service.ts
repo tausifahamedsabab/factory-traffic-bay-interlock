@@ -14,6 +14,7 @@ import type { VehicleDirection } from '../../domain/types/vehicle.types.js';
 import { AuditLogRepository } from '../../infrastructure/repositories/audit-log.repository.js';
 import { JunctionRepository } from '../../infrastructure/repositories/junction.repository.js';
 import { JunctionLock } from './junction-lock.js';
+import type { ControllerService } from './controller.service.js';
 
 export interface SignalChangeRequest {
   junctionId: string;
@@ -36,6 +37,7 @@ export class JunctionService {
     private readonly junctionRepository: JunctionRepository,
     private readonly auditLogRepository: AuditLogRepository,
     private readonly lock: JunctionLock = new JunctionLock(),
+    private readonly controllerService?: ControllerService,
   ) {}
 
   async createJunction(input: CreateJunctionInput, now: Date = new Date()): Promise<Junction> {
@@ -91,7 +93,7 @@ export class JunctionService {
     request: SignalChangeRequest,
     now: Date = new Date(),
   ): Promise<SignalChangeOutcome> {
-    return this.lock.runExclusive(request.junctionId, () => {
+    return this.lock.runExclusive(request.junctionId, async () => {
       const junction = this.getJunction(request.junctionId);
 
       // Safety: never activate conflicting green signals.
@@ -106,6 +108,37 @@ export class JunctionService {
       const transition = requestSignalPhaseChange(junction, request.requestedDesiredState, now);
       if (!transition.changed) {
         return { junction, transition };
+      }
+
+      // When a controller service is present, persist desired state and issue a controller command.
+      // Actual state is only confirmed on ACK (Milestone 5). Otherwise keep legacy direct-apply behavior.
+      if (this.controllerService) {
+        const desiredOnly = this.junctionRepository.updateState(junction.id, {
+          desiredState: transition.actualState, // intended next phase
+          actualState: junction.actualState,    // preserved until ACK
+          controllerStatus: junction.controllerStatus,
+          transitionStartedAt: transition.transitionStartedAt,
+          transitionDeadlineAt: transition.transitionDeadlineAt,
+          updatedAt: now.toISOString(),
+        });
+        if (!desiredOnly) {
+          throw new DomainError('JUNCTION_NOT_FOUND', `Junction ${junction.id} was not found.`, { junctionId: junction.id });
+        }
+        await this.controllerService.issuePhaseCommand({
+          junctionId: junction.id,
+          requestedPhase: transition.actualState,
+          requestedDirection: request.activeDirection ?? null,
+          reason: request.reason ?? 'signal_change',
+        }, now);
+        const updated = this.junctionRepository.findById(junction.id) ?? desiredOnly;
+        this.auditLogRepository.create({
+          junctionId: junction.id,
+          eventType: 'SIGNAL_TRANSITION_REQUESTED',
+          description: `Signal transition requested for junction ${junction.id}: desired ${transition.actualState} (actual remains ${junction.actualState} until ACK).`,
+          metadata: { actor: request.actor ?? null, reason: request.reason ?? null, previousDesiredState: junction.desiredState, previousActualState: junction.actualState, requestedDesiredState: request.requestedDesiredState, nextDesiredState: transition.actualState, transitionDeadlineAt: transition.transitionDeadlineAt, controllerCommandIssued: true },
+          createdAt: now.toISOString(),
+        });
+        return { junction: updated, transition };
       }
 
       const updated = this.junctionRepository.updateState(junction.id, {

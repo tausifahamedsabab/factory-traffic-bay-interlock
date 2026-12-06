@@ -104,6 +104,26 @@ export function applySchema(db: SqliteDatabase): void {
       FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS controller_commands (
+      id TEXT PRIMARY KEY,
+      junction_id TEXT NOT NULL,
+      requested_phase TEXT NOT NULL CHECK (requested_phase IN ('GREEN', 'YELLOW', 'ALL_RED')),
+      requested_direction TEXT NULL CHECK (requested_direction IN ('NORTH', 'SOUTH', 'EAST', 'WEST') OR requested_direction IS NULL),
+      status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACKED', 'NACKED', 'TIMED_OUT', 'OFFLINE', 'REJECTED')),
+      outcome TEXT NULL,
+      reason TEXT NULL,
+      reported_phase TEXT NULL CHECK (reported_phase IN ('GREEN', 'YELLOW', 'ALL_RED') OR reported_phase IS NULL),
+      reported_direction TEXT NULL CHECK (reported_direction IN ('NORTH', 'SOUTH', 'EAST', 'WEST') OR reported_direction IS NULL),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      acked_at TEXT NULL,
+      timeout_at TEXT NULL,
+      FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_controller_commands_junction_status
+      ON controller_commands (junction_id, status, created_at);
+
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_timestamp
       ON vehicle_events (junction_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_sequence

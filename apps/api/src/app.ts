@@ -5,19 +5,24 @@ import { env } from './config/env.js';
 import { healthRouter } from './routes/health.routes.js';
 import { createTelemetryRouter } from './routes/telemetry.routes.js';
 import { createJunctionsRouter } from './routes/junctions.routes.js';
+import { createControllerRouter } from './routes/controller.routes.js';
 import { openDatabase, type SqliteDatabase } from './infrastructure/database/sqlite.js';
 import { JunctionRepository } from './infrastructure/repositories/junction.repository.js';
 import { AuditLogRepository } from './infrastructure/repositories/audit-log.repository.js';
 import { TelemetryRepository } from './infrastructure/repositories/telemetry.repository.js';
 import { SchedulerRepository } from './infrastructure/repositories/scheduler.repository.js';
+import { ControllerCommandRepository } from './infrastructure/repositories/controller-command.repository.js';
 import { TelemetryService } from './application/services/telemetry.service.js';
 import { JunctionSchedulerService } from './application/services/junction-scheduler.service.js';
 import { JunctionLock } from './application/services/junction-lock.js';
+import { ControllerService } from './application/services/controller.service.js';
+import { SimulatedControllerAdapter } from './infrastructure/controller/controller-adapter.js';
 
 export interface CreateAppOptions {
   db?: SqliteDatabase;
   telemetryService?: TelemetryService;
   schedulerService?: JunctionSchedulerService;
+  controllerService?: ControllerService;
 }
 
 export interface CreateAppResult {
@@ -25,6 +30,7 @@ export interface CreateAppResult {
   db: SqliteDatabase;
   telemetryService: TelemetryService;
   schedulerService: JunctionSchedulerService;
+  controllerService: ControllerService;
 }
 
 export function createApp(options: CreateAppOptions = {}): CreateAppResult {
@@ -34,7 +40,13 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const auditLogRepository = new AuditLogRepository(db);
   const telemetryRepository = new TelemetryRepository(db);
   const schedulerRepository = new SchedulerRepository(db);
+  const controllerCommandRepository = new ControllerCommandRepository(db);
   const lock = new JunctionLock();
+  const adapter = new SimulatedControllerAdapter();
+
+  const controllerService =
+    options.controllerService ??
+    new ControllerService(junctionRepository, controllerCommandRepository, auditLogRepository, adapter, lock);
 
   const telemetryService =
     options.telemetryService ??
@@ -64,6 +76,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   app.use('/api', healthRouter);
   app.use('/api', createTelemetryRouter(telemetryService, schedulerService));
   app.use('/api', createJunctionsRouter(telemetryService));
+  app.use('/api', createControllerRouter(controllerService, junctionRepository));
 
   app.use((_req, res) => {
     res.status(404).json({
@@ -95,7 +108,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
-  return { app, db, telemetryService, schedulerService };
+  return { app, db, telemetryService, schedulerService, controllerService };
 }
 
 const defaultApp = createApp();
@@ -103,3 +116,4 @@ export const app = defaultApp.app;
 export const db = defaultApp.db;
 export const telemetryService = defaultApp.telemetryService;
 export const schedulerService = defaultApp.schedulerService;
+export const controllerService = defaultApp.controllerService;

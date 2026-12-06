@@ -161,6 +161,34 @@ export class JunctionSchedulerService {
       throw new DomainError('INVALID_JUNCTION_STATE', 'Emergency trigger missing direction.', { trigger });
     }
 
+    // If controller is offline/unknown, record emergency but do not issue unsafe transition commands.
+    if (junction.controllerStatus === 'OFFLINE' || junction.controllerStatus === 'UNKNOWN') {
+      this.schedulerRepository.saveState({
+        junctionId: junction.id,
+        activeDirection: state.activeDirection,
+        requestedDirection: direction,
+        emergencyMode: true,
+        emergencyDirection: direction,
+        lastDecisionAt: now.toISOString(),
+        lastDecisionReason: 'EMERGENCY_PREEMPTION',
+        updatedAt: now.toISOString(),
+      });
+      this.auditLogRepository.create({
+        junctionId: junction.id,
+        eventType: 'EMERGENCY_PREEMPTION_BLOCKED_CONTROLLER_UNSAFE',
+        description: `Emergency preemption recorded but not executed for junction ${junction.id}: controller status ${junction.controllerStatus}.`,
+        metadata: { direction, eventId: trigger.eventId ?? null, vehicleId: trigger.vehicleId ?? null, controllerStatus: junction.controllerStatus },
+        createdAt: now.toISOString(),
+      });
+      return {
+        junctionId: junction.id,
+        decision: this.evaluate(junction.id, now),
+        transition: null,
+        state: { activeDirection: state.activeDirection, requestedDirection: direction, emergencyMode: true, emergencyDirection: direction },
+        message: `Emergency preemption blocked: controller status is ${junction.controllerStatus}.`,
+      };
+    }
+
     // If already GREEN serving same emergency direction, record idempotently.
     if (junction.actualState === 'GREEN' && junction.desiredState === 'GREEN' && state.activeDirection === direction) {
       this.schedulerRepository.saveState({
@@ -279,6 +307,17 @@ export class JunctionSchedulerService {
 
   private scheduleIfNeeded(junction: Junction, trigger: SchedulerTrigger, now: Date): SchedulingOutcome {
     const state = this.schedulerRepository.ensureState(junction.id, now.toISOString());
+
+    // Fail-safe: do not perform normal scheduling when controller state is unknown/unsafe.
+    if (junction.controllerStatus === 'OFFLINE' || junction.controllerStatus === 'UNKNOWN' || junction.controllerStatus === 'DEGRADED') {
+      return {
+        junctionId: junction.id,
+        decision: null,
+        transition: null,
+        state: this.stateSnapshot(state),
+        message: `Scheduling suspended: controller status is ${junction.controllerStatus}.`,
+      };
+    }
 
     // Timed phase in progress (stable YELLOW/ALL_RED waiting for deadline) - do not duplicate.
     if (junction.actualState === 'YELLOW' || junction.actualState === 'ALL_RED') {
