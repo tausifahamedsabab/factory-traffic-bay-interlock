@@ -83,7 +83,7 @@ describe('OperatorControlService', () => {
     const { service, junctionRepo, operatorRepo } = setup();
     await service.requestManualGreen({ junctionId: 'j-1', direction: 'NORTH', operatorId: 'op1', reason: 'maintenance', durationSeconds: 30, requestId: 'req-exp' }, new Date('2026-01-01T00:00:00.000Z'));
     const expired = await service.expireManualOverrides(new Date('2026-01-01T00:00:31.000Z'));
-    expect(expired).toEqual([{ junctionId: 'j-1', expired: true }]);
+    expect(expired).toEqual([{ junctionId: 'j-1', expired: true, outcome: 'EXPIRED_RETURNED_TO_AUTO' }]);
     expect(junctionRepo.findById('j-1')!.mode).toBe('AUTO');
     const override = operatorRepo.getManualOverride('j-1');
     expect(override?.active).toBe(false);

@@ -1,4 +1,4 @@
-# Factory Traffic & Bay Interlock System
+﻿# Factory Traffic & Bay Interlock System
 
 ## Project Overview
 The Factory Traffic & Bay Interlock System is a Node.js/TypeScript monorepo that models safe coordination of vehicle movement across factory junctions/bays. It handles vehicle telemetry ingestion, priority-aware scheduling, emergency preemption, manual operator control, controller command/acknowledgement simulation, audit logging, SQLite persistence, and a React operator dashboard with real-time SSE updates.
@@ -180,3 +180,4 @@ See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for cov
 
 ## License
 No license file is currently included. Add a license before external distribution if required.
+

@@ -223,28 +223,70 @@ export class OperatorControlService {
     });
   }
 
-  async expireManualOverrides(now: Date = new Date()): Promise<Array<{ junctionId: string; expired: boolean }>> {
+  async expireManualOverrides(now: Date = new Date()): Promise<Array<{ junctionId: string; expired: boolean; outcome: 'EXPIRED_RETURNED_TO_AUTO' | 'BLOCKED_UNSAFE_CONTROLLER' | 'DEFERRED' }>> {
     const expired = this.operatorRepository.listExpiredActiveOverrides(now.toISOString());
-    const results: Array<{ junctionId: string; expired: boolean }> = [];
+    const results: Array<{ junctionId: string; expired: boolean; outcome: 'EXPIRED_RETURNED_TO_AUTO' | 'BLOCKED_UNSAFE_CONTROLLER' | 'DEFERRED' }> = [];
     for (const item of expired) {
       await this.lock.runExclusive(item.junctionId, () => {
+        const nowIso = now.toISOString();
         const current = this.operatorRepository.getManualOverride(item.junctionId);
-        if (!current?.active || current.expiresAt > now.toISOString()) return;
+        if (!current?.active || current.expiresAt > nowIso) return;
         const junction = this.junctionRepository.findById(item.junctionId);
         if (!junction) return;
-        const nowIso = now.toISOString();
+
+        // If there is an in-flight transition/pending command, defer to avoid unsafe state corruption.
+        const pending = this.controllerCommandRepository.findLatestPendingByJunction(item.junctionId);
+        if (pending || junction.actualState !== junction.desiredState) {
+          this.auditLogRepository.create({
+            junctionId: item.junctionId,
+            eventType: 'OPERATOR_MANUAL_OVERRIDE_EXPIRY_DEFERRED',
+            description: `Manual override expiry deferred for junction ${item.junctionId}; junction is transitioning or has pending controller command.`,
+            metadata: { direction: current.direction, requestId: current.requestId, expiredAt: current.expiresAt, pendingCommandId: pending?.id ?? null, actualState: junction.actualState, desiredState: junction.desiredState },
+            createdAt: nowIso,
+          });
+          results.push({ junctionId: item.junctionId, expired: false, outcome: 'DEFERRED' });
+          return;
+        }
+
+        // Fail-safe: never issue/assume unsafe automatic transition when controller is not healthy.
+        if (junction.controllerStatus === 'OFFLINE' || junction.controllerStatus === 'DEGRADED' || junction.controllerStatus === 'UNKNOWN') {
+          this.operatorRepository.deactivateManualOverride(item.junctionId, nowIso);
+          // Keep mode as MANUAL (fail-safe) until reconciliation; do not mutate signal states.
+          this.auditLogRepository.create({
+            junctionId: item.junctionId,
+            eventType: 'OPERATOR_MANUAL_OVERRIDE_EXPIRED_BLOCKED_UNSAFE_CONTROLLER',
+            description: `Manual override expired for junction ${item.junctionId} but automatic return was blocked: controller status ${junction.controllerStatus}.`,
+            metadata: { direction: current.direction, requestId: current.requestId, expiredAt: current.expiresAt, controllerStatus: junction.controllerStatus, mode: junction.mode, actualState: junction.actualState, desiredState: junction.desiredState },
+            createdAt: nowIso,
+          });
+          this.eventBus?.publish({ event_type: 'operator.manual_expired', junction_id: item.junctionId, data: { requestId: current.requestId, direction: current.direction, expiredAt: current.expiresAt, blocked: true, reason: `CONTROLLER_${junction.controllerStatus}` } });
+          results.push({ junctionId: item.junctionId, expired: true, outcome: 'BLOCKED_UNSAFE_CONTROLLER' });
+          return;
+        }
+
+        // Safe return-to-automatic workflow (validated, no direct signal mutation).
         this.operatorRepository.deactivateManualOverride(item.junctionId, nowIso);
         this.junctionRepository.updateMode(item.junctionId, 'AUTO', nowIso);
+        this.schedulerRepository.saveState({
+          junctionId: item.junctionId,
+          activeDirection: this.schedulerRepository.getState(item.junctionId)?.activeDirection ?? null,
+          requestedDirection: null,
+          emergencyMode: false,
+          emergencyDirection: null,
+          lastDecisionAt: nowIso,
+          lastDecisionReason: 'MANUAL_OVERRIDE_EXPIRED',
+          updatedAt: nowIso,
+        });
         this.auditLogRepository.create({
           junctionId: item.junctionId,
           eventType: 'OPERATOR_MANUAL_OVERRIDE_EXPIRED',
-          description: `Manual override expired for junction ${item.junctionId}; safe return to AUTOMATIC requested.`,
-          metadata: { direction: current.direction, requestId: current.requestId, expiredAt: current.expiresAt, mode: 'AUTO' },
+          description: `Manual override expired for junction ${item.junctionId}; safe return to AUTOMATIC completed.`,
+          metadata: { direction: current.direction, requestId: current.requestId, expiredAt: current.expiresAt, mode: 'AUTO', controllerStatus: junction.controllerStatus },
           createdAt: nowIso,
         });
-        this.eventBus?.publish({ event_type: 'operator.manual_expired', junction_id: item.junctionId, data: { requestId: current.requestId, direction: current.direction, expiredAt: current.expiresAt } });
+        this.eventBus?.publish({ event_type: 'operator.manual_expired', junction_id: item.junctionId, data: { requestId: current.requestId, direction: current.direction, expiredAt: current.expiresAt, blocked: false } });
         this.eventBus?.publish({ event_type: 'junction.updated', junction_id: item.junctionId, data: { mode: 'AUTO' } });
-        results.push({ junctionId: item.junctionId, expired: true });
+        results.push({ junctionId: item.junctionId, expired: true, outcome: 'EXPIRED_RETURNED_TO_AUTO' });
       });
     }
     return results;

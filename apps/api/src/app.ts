@@ -21,6 +21,7 @@ import { ControllerService } from './application/services/controller.service.js'
 import { SimulatedControllerAdapter } from './infrastructure/controller/controller-adapter.js';
 import { OperatorRepository } from './infrastructure/repositories/operator.repository.js';
 import { OperatorControlService } from './application/services/operator-control.service.js';
+import { ManualExpiryWorker } from './application/services/manual-expiry-worker.js';
 
 export interface CreateAppOptions {
   db?: SqliteDatabase;
@@ -28,6 +29,8 @@ export interface CreateAppOptions {
   schedulerService?: JunctionSchedulerService;
   controllerService?: ControllerService;
   eventBus?: RealtimeEventBus;
+  startManualExpiryWorker?: boolean;
+  manualExpiryPollMs?: number;
 }
 
 export interface CreateAppResult {
@@ -37,6 +40,8 @@ export interface CreateAppResult {
   schedulerService: JunctionSchedulerService;
   controllerService: ControllerService;
   eventBus: RealtimeEventBus;
+  operatorControlService: OperatorControlService;
+  manualExpiryWorker: ManualExpiryWorker;
 }
 
 export function createApp(options: CreateAppOptions = {}): CreateAppResult {
@@ -74,6 +79,14 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     {},
     eventBus,
   );
+
+  const manualExpiryWorker = new ManualExpiryWorker(operatorControlService, {
+    intervalMs: options.manualExpiryPollMs ?? env.MANUAL_EXPIRY_POLL_MS,
+    logger: console,
+  });
+  if (options.startManualExpiryWorker) {
+    manualExpiryWorker.start();
+  }
 
   const app = express();
 
@@ -128,7 +141,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
-  return { app, db, telemetryService, schedulerService, controllerService, eventBus };
+  return { app, db, telemetryService, schedulerService, controllerService, eventBus, operatorControlService, manualExpiryWorker };
 }
 
 const defaultApp = createApp();
@@ -138,3 +151,5 @@ export const telemetryService = defaultApp.telemetryService;
 export const schedulerService = defaultApp.schedulerService;
 export const controllerService = defaultApp.controllerService;
 export const eventBus = defaultApp.eventBus;
+export const operatorControlService = defaultApp.operatorControlService;
+export const manualExpiryWorker = defaultApp.manualExpiryWorker;
