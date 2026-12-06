@@ -43,9 +43,10 @@ Tie-breakers: higher score, emergency presence, longer wait, fixed direction ord
 
 ## Degraded / fail-safe behavior
 - Controller `UNKNOWN/OFFLINE/DEGRADED` blocks unsafe manual/scheduling paths where guarded.
-- Restart does not assume healthy controller or physical signal state.
-- Pending commands/timeouts require reconciliation; no silent auto-heal.
+- Restart does not assume healthy controller or physical signal state; startup recovery marks unconfirmed junctions `DEGRADED`.
+- Pending commands are recovered at startup: already-expired commands are finalised as `TIMED_OUT`, future-deadline commands have their timeout re-armed. No command is re-dispatched and no silent physical auto-heal occurs.
+- `SignalTransitionWorker` is started by the production entry point and advances only ACK-confirmed timed phases after their deadline while the controller is `ONLINE`.
 
 ## Known limitations
-- Not every scheduler transition path is fully wired through controller command issuance/ACK confirmation end-to-end (documented Milestone 5 limitation).
-- Expiry processing is deterministic service logic (no background worker).
+- Controller command issuance/ACK lifecycle covers telemetry/scheduler, emergency, manual GREEN, timed progression, and startup recovery; no real PLC/hardware reconciliation or certification.
+- Manual expiry runs in a background worker started by the production lifecycle; it changes mode/intent only and does not command physical signal changes.

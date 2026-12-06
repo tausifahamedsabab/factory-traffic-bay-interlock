@@ -79,9 +79,9 @@ flowchart LR
 
 ## Crash Recovery Protocol
 - **Restored from SQLite:** junctions, queues, telemetry events, sequence state, audit logs, scheduler state, controller commands, operator requests/manual overrides.
-- **On restart:** backend reconstructs services from DB; SSE connections are dropped and clients must reconnect/resync.
-- **Pending transitions/commands:** pending controller commands remain persisted; they are not auto-assumed successful. Recovery/reconciliation requires valid controller confirmation/timeout processing.
-- **Controller state after restart/failure:** do not assume physical signal state. If uncertain, remain `UNKNOWN`/degraded behavior until reconciled.
+- **On restart:** backend reconstructs services from DB, runs startup recovery, then starts the background workers exactly once; SSE connections are dropped and clients must reconnect/resync.
+- **Pending transitions/commands:** startup recovery inspects persisted controller commands. Already-expired commands are finalised as `TIMED_OUT`; future-deadline commands have their timeout re-armed for the remaining time. Commands are never automatically re-dispatched, and actual state is never updated without a valid ACK.
+- **Controller state after restart/failure:** do not assume physical signal state. Startup recovery marks junctions `DEGRADED` until a valid controller ACK or an explicit reconciliation path confirms state; they are never marked `ONLINE` just because the process restarted.
 - **Manual override expiry:** expiry deadline is persisted; in-process ManualExpiryWorker runs on startup (restart recovery) and polls periodically (MANUAL_EXPIRY_POLL_MS, default 5000ms). Unsafe controller states block automatic return-to-AUTO and remain fail-safe.
 - **SSE:** not durable; on missed/evicted events client receives `system.resync_required` and refetches authoritative REST snapshots.
 

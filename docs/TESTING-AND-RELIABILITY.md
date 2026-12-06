@@ -2,7 +2,7 @@
 
 ## Test architecture
 - **Unit/domain tests**: state machine, safety invariants, scheduler scoring/tie-breaks (`apps/api/src/domain/**/**/*.test.ts`).
-- **Service/integration-style tests**: telemetry, scheduler, operator control, controller command lifecycle, recovery (`apps/api/src/application/services/*.test.ts`).
+- **Service/integration-style tests**: telemetry, scheduler, operator control, controller command lifecycle, recovery (`apps/api/src/application/services/*.test.ts`), plus production startup lifecycle (`apps/api/src/startup.integration.test.ts`).
 - **Realtime tests**: event bus + SSE HTTP stream behavior (`apps/api/src/realtime/*.test.ts`).
 - **Reliability suite**: safety invariants, concurrency stress, multi-junction isolation (`apps/api/src/reliability/*.test.ts`).
 - **Frontend**: TypeScript + production build (no frontend unit/E2E test harness configured in this milestone).
@@ -51,7 +51,9 @@ npm run stress:telemetry -w apps/api -- --base http://localhost:4000 --junction 
 - Unknown command rejected.
 - Duplicate ACK ignored.
 - Concurrent ACK vs timeout: single terminal outcome (no double finalize).
-- Restart recovery: pending command persisted; timeout after restart marks DEGRADED.
+- Startup recovery: persisted pending commands are finalised as `TIMED_OUT` when already expired, or have their remaining timeout re-armed; actual state is preserved, junction is `DEGRADED`, and no command is re-dispatched.
+- Worker lifecycle: `SignalTransitionWorker.start()/stop()` are idempotent; the production entry point starts exactly one polling loop.
+- Full cycle through the real startup path: `GREEN -> YELLOW -> ALL_RED -> GREEN` with ACK-only actual-state updates.
 
 ## SSE reliability behavior
 - SSE headers + initial `system.connected`.
@@ -77,6 +79,6 @@ npm run stress:telemetry -w apps/api -- --base http://localhost:4000 --junction 
 - No Playwright E2E automation.
 - Some SSE event types not emitted from every internal scheduler/controller transition path.
 - SSE replay buffer is in-memory/bounded (not durable); restart requires resync.
-- Controller scheduler integration still has known Milestone 5 limitation (not every scheduler transition path issues controller command/ACK lifecycle).
-- Manual expiry requires explicit invocation of expiry processing (no background worker/broker).
+- Controller scheduler integration covers telemetry/scheduler, emergency, manual GREEN, timed progression, and startup recovery; no real PLC/hardware reconciliation.
+- Startup recovery intentionally does not auto-reconcile physical controller state; a recovered junction remains `DEGRADED` until a valid ACK or explicit operator/emergency path confirms it.
 - HTTP load numbers not formally benchmarked; stress runner provided for repeatable local measurement.

@@ -14,15 +14,16 @@ Status legend: **PASS** = implemented with evidence; **PARTIAL** = implemented b
 | Scheduler + starvation protection | `domain/scheduler/traffic-scheduler.ts`, scheduler service | `traffic-scheduler.test.ts`, scheduler tests | PASS |
 | Manual commands (intent-only) | `routes/junctions.routes.ts`, `operator-control.service.ts` | `operator-control.service.test.ts` | PASS |
 | Controller ACK/NACK/OFFLINE/TIMEOUT | `controller.service.ts`, `controller.routes.ts`, `controller-command.repository.ts` | `controller.service.test.ts`, `controller.recovery.test.ts` | PASS |
-| Desired vs actual state separation | junction schema/service/controller logic | controller tests, UI displays both | PASS |
-| Persistence and crash recovery | SQLite schema/repos, recovery/timeout handling | service/recovery tests; restart behavior documented | PARTIAL (safe persistence/reconciliation primitives; no auto physical reconciliation) |
+| Desired vs actual state separation | junction schema/service/controller logic | controller tests, startup integration test, UI displays both | PASS |
+| Persistence and crash recovery | SQLite schema/repos; `RecoveryService.recoverAll()` wired via `startup.ts`/`server.ts`; pending command expire/re-arm | `startup.integration.test.ts`, `controller.recovery.test.ts`, `junction.service.test.ts`; runtime restart verification | PARTIAL (automatic junction inspection + pending-command timeout recovery; no automatic physical PLC reconciliation) |
 | Audit history | `audit_logs` table, audit repo/routes | API/history query tests/manual code inspection | PASS |
 | Dynamic junction creation | `POST /api/junctions`, `GET /api/junctions` | operator/service tests + manual API | PASS |
 | Multi-junction isolation | per-junction lock/state/queries, SSE filter | `multi-junction-isolation.test.ts`, SSE filter test | PASS |
-| Operator dashboard | `apps/web/src/App.tsx` | web typecheck/build; manual browser smoke not run in this environment | PASS (code/build verified) |
+| Operator dashboard | `apps/web/src/App.tsx` | web typecheck/build; Playwright smoke test against a running API (dashboard rendered, REST/SSE calls returned 200, no console errors) | PASS (code/build + browser smoke verified) |
 | Real-time updates (SSE) | `apps/api/src/realtime/*`, web `sse.ts` | SSE/bus tests, web build | PASS (in-memory/best-effort, not durable) |
-| Concurrent stress testing | `apps/api/src/reliability/*`, `scripts/stress-telemetry.mjs` | `npm run test -w apps/api` (14 files/78 tests), stress runner provided | PARTIAL (automated stress + runner; no Playwright E2E, no formal p95 benchmark) |
+| Concurrent stress testing | `apps/api/src/reliability/*`, `scripts/stress-telemetry.mjs` | `npm run test -w apps/api` (18 files/109 tests), stress runner provided | PARTIAL (automated stress + runner; no formal p95 benchmark) |
 
 ## Notes
 - No requirement was marked PASS without code location and test/verification evidence.
-- Main gaps: full end-to-end scheduler->controller command wiring on every path, Playwright E2E, formal perf benchmark, authN/authZ.
+- Startup recovery is now wired into the production entry point: `server.ts` -> `startup.ts` -> `RecoveryService.recoverAll()`, then idempotent worker starts. Already-expired pending commands are finalised as `TIMED_OUT`; future-deadline commands have their remaining timeout re-armed. Commands are never re-dispatched and `actual_state` is never updated without a valid ACK.
+- Main gaps: no automatic physical PLC/controller reconciliation after restart (intentional fail-safe), no real hardware validation/certification, formal perf benchmark, authN/authZ.

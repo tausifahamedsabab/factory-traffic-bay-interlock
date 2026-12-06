@@ -23,6 +23,7 @@ import { OperatorRepository } from './infrastructure/repositories/operator.repos
 import { OperatorControlService } from './application/services/operator-control.service.js';
 import { ManualExpiryWorker } from './application/services/manual-expiry-worker.js';
 import { SignalTransitionWorker } from './application/services/signal-transition-worker.js';
+import { RecoveryService } from './application/services/recovery.service.js';
 
 export interface CreateAppOptions {
   db?: SqliteDatabase;
@@ -46,6 +47,7 @@ export interface CreateAppResult {
   operatorControlService: OperatorControlService;
   manualExpiryWorker: ManualExpiryWorker;
   signalTransitionWorker: SignalTransitionWorker;
+  recoveryService: RecoveryService;
 }
 
 export function createApp(options: CreateAppOptions = {}): CreateAppResult {
@@ -121,6 +123,8 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     signalTransitionWorker.start();
   }
 
+  const recoveryService = new RecoveryService(junctionRepository, auditLogRepository, controllerService);
+
   const app = express();
 
   app.disable('x-powered-by');
@@ -174,7 +178,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
-  return { app, db, telemetryService, schedulerService, controllerService, eventBus, operatorControlService, manualExpiryWorker, signalTransitionWorker };
+  return { app, db, telemetryService, schedulerService, controllerService, eventBus, operatorControlService, manualExpiryWorker, signalTransitionWorker, recoveryService };
 }
 
 const defaultApp = createApp();
@@ -187,5 +191,6 @@ export const eventBus = defaultApp.eventBus;
 export const operatorControlService = defaultApp.operatorControlService;
 export const manualExpiryWorker = defaultApp.manualExpiryWorker;
 export const signalTransitionWorker = defaultApp.signalTransitionWorker;
+export const recoveryService = defaultApp.recoveryService;
 
 

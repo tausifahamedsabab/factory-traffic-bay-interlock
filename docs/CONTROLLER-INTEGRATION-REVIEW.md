@@ -17,7 +17,7 @@ Audit of controller-command integration across telemetry/scheduler/operator/expi
 | Junction creation/initialization | Initial persisted state | Domain validation | No (no movement commanded) | N/A | N/A | Yes | Acceptable |
 | Controller ACK | N/A | Command/phase match validation | N/A | ACK updates actual only for matching pending command | Late/duplicate/unknown/mismatch rejected; timeout/NACK/OFFLINE preserve actual | Yes | Pass |
 | Controller timeout | N/A | N/A | No | Actual preserved | Marks TIMED_OUT + DEGRADED | Yes | Pass |
-| Backend restart recovery | N/A | Existing transition/state records preserved | No automatic physical-state assumption | Actual preserved | Manual expiry startup recovery runs; no blind signal command on restart | Yes | Pass (with limitation) |
+| Backend restart recovery | N/A | Existing transition/state records preserved | No automatic physical-state assumption; no re-dispatch | Actual preserved | Startup recovery marks unconfirmed junctions DEGRADED and either finalises expired `PENDING` commands or re-arms their remaining timeout; manual-expiry worker starts after recovery | Yes (`RECOVERY_*`, `CONTROLLER_COMMAND_RECOVERY_*`) | Pass (with limitation) |
 
 ## Before/after
 - **Before:** scheduler mutated `actual_state` directly (no controller command/ACK) for preemption and normal transitions; manual GREEN mutated state directly.
@@ -25,6 +25,6 @@ Audit of controller-command integration across telemetry/scheduler/operator/expi
 
 ## Remaining limitations
 - Simulated controller adapter returns `SENT` (no automatic ACK). Real ACK must be posted to `/api/controller/ack`; without ACK, progression remains fail-safe (actual unchanged).
-- No automatic physical reconciliation command on restart (safe by design; avoids assuming hardware state).
+- Startup recovery does not issue an automatic physical reconciliation command (safe by design; avoids assuming hardware state). A junction remains `DEGRADED` until a valid ACK or explicit operator/emergency reconciliation path confirms state.
 - Return-to-automatic/manual-expiry do not command physical signal changes; they change mode/intent only.
 - No authN/authZ/rate limiting.

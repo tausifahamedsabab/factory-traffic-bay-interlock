@@ -1,6 +1,7 @@
 import type { Junction } from '../../domain/types/junction.types.js';
 import { AuditLogRepository } from '../../infrastructure/repositories/audit-log.repository.js';
 import { JunctionRepository } from '../../infrastructure/repositories/junction.repository.js';
+import type { ControllerService, PendingCommandRecoveryReport } from './controller.service.js';
 
 export interface InterruptedTransition {
   junctionId: string;
@@ -17,13 +18,30 @@ export interface RecoveryReport {
   totalJunctions: number;
   interruptedTransitions: InterruptedTransition[];
   safeJunctions: string[];
+  pendingCommands?: PendingCommandRecoveryReport;
 }
 
 export class RecoveryService {
   constructor(
     private readonly junctionRepository: JunctionRepository,
     private readonly auditLogRepository: AuditLogRepository,
+    private readonly controllerService?: ControllerService,
   ) {}
+
+  /**
+   * Full startup recovery: inspect persisted junctions, then recover any controller
+   * commands that were still PENDING when the process stopped.
+   *
+   * Safe to call repeatedly: junction status updates are idempotent and pending
+   * command recovery never re-dispatches commands or mutates actual state.
+   */
+  async recoverAll(now: Date = new Date()): Promise<RecoveryReport> {
+    const report = this.inspectAndRecover(now);
+    if (this.controllerService) {
+      report.pendingCommands = await this.controllerService.recoverPendingCommands(now);
+    }
+    return report;
+  }
 
   /**
    * Inspect persisted junction state after restart.

@@ -53,10 +53,19 @@ export interface ControllerAckConfirmed {
   at: Date;
 }
 
+export interface PendingCommandRecoveryReport {
+  recoveredAt: string;
+  totalPending: number;
+  expiredCommandIds: string[];
+  rearmed: Array<{ commandId: string; junctionId: string; remainingMs: number }>;
+}
+
 export class ControllerService {
   private readonly timeoutMs: number;
   private readonly onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void;
   private readonly eventBus?: RealtimeEventBus;
+  /** Command ids with an in-process timeout already scheduled (prevents duplicate recovery timers). */
+  private readonly scheduledTimeouts = new Set<string>();
 
   constructor(
     private readonly junctionRepository: JunctionRepository,
@@ -166,7 +175,7 @@ export class ControllerService {
       this.publish('junction.updated', input.junctionId, this.junctionEventData(awaitingJunction, commandId));
 
       // schedule timeout check (non-blocking)
-      this.timer.schedule(() => { void this.processTimeout(commandId, new Date()).catch(() => undefined); }, this.timeoutMs);
+      this.scheduleTimeout(commandId, this.timeoutMs);
 
       return { command: this.commandRepository.findById(commandId)!, junction: awaitingJunction, message: 'Command sent; awaiting acknowledgement.' };
   }
@@ -204,6 +213,9 @@ export class ControllerService {
         });
         return { command, junction, message: `Command ${input.commandId} is ${command.status}; acknowledgement ignored.`, duplicate: true };
       }
+
+      // This command is being finalised; any in-process timeout is now irrelevant.
+      this.scheduledTimeouts.delete(command.id);
 
       if (input.outcome === 'ACK') {
         const reportedPhase = input.reportedPhase ?? command.requestedPhase;
@@ -256,6 +268,7 @@ export class ControllerService {
   }
 
   async processTimeout(commandId: string, now: Date = new Date()): Promise<CommandProcessResult | null> {
+    this.scheduledTimeouts.delete(commandId);
     const command = this.commandRepository.findById(commandId);
     if (!command) return null;
     const result = await this.lock.runExclusive(command.junctionId, async () => {
@@ -294,6 +307,90 @@ export class ControllerService {
 
   getLatestCommand(junctionId: string): ControllerCommandRecord | null {
     return this.commandRepository.findLatestByJunction(junctionId);
+  }
+
+  /**
+   * Recover controller commands that were PENDING when the process stopped.
+   *
+   * Safety rules:
+   * - Never re-dispatch a command (no unsafe automatic retry).
+   * - Never update actualState here; only a valid ACK may do that.
+   * - Mark the junction DEGRADED while a command remains unconfirmed.
+   * - Expired commands are finalised as TIMED_OUT through the normal timeout path.
+   * - Future-deadline commands get a timeout re-armed for the remaining time so they
+   *   cannot remain PENDING indefinitely.
+   */
+  async recoverPendingCommands(now: Date = new Date()): Promise<PendingCommandRecoveryReport> {
+    const pending = this.commandRepository.listAllPending();
+    const expiredCommandIds: string[] = [];
+    const rearmed: Array<{ commandId: string; junctionId: string; remainingMs: number }> = [];
+    const nowMs = now.getTime();
+
+    for (const command of pending) {
+      const createdAtMs = Date.parse(command.createdAt);
+      const hasValidCreatedAt = Number.isFinite(createdAtMs);
+      const deadlineMs = hasValidCreatedAt ? createdAtMs + this.timeoutMs : nowMs;
+      const remainingMs = Math.min(this.timeoutMs, Math.max(0, deadlineMs - nowMs));
+
+      if (!hasValidCreatedAt || remainingMs <= 0) {
+        const result = await this.processTimeout(command.id, now);
+        if (result?.command.status === 'TIMED_OUT') expiredCommandIds.push(command.id);
+        continue;
+      }
+
+      // Re-check under the junction lock so a concurrent valid ACK cannot be
+      // overwritten by a stale recovery pass.
+      const shouldRearm = await this.lock.runExclusive(command.junctionId, () => {
+        const current = this.commandRepository.findById(command.id);
+        if (!current || current.status !== 'PENDING') return false;
+        const junction = this.junctionRepository.findById(command.junctionId);
+        if (junction && (junction.controllerStatus === 'ONLINE' || junction.controllerStatus === 'UNKNOWN')) {
+          this.junctionRepository.updateControllerStatus(command.junctionId, 'DEGRADED', now.toISOString());
+        }
+        return true;
+      });
+      if (!shouldRearm) continue;
+
+      if (this.scheduledTimeouts.has(command.id)) continue;
+      this.scheduleTimeout(command.id, remainingMs);
+      rearmed.push({ commandId: command.id, junctionId: command.junctionId, remainingMs });
+      this.auditLogRepository.create({
+        junctionId: command.junctionId,
+        eventType: 'CONTROLLER_COMMAND_RECOVERY_REARMED',
+        description: `Pending controller command ${command.id} re-armed after restart; timeout in ${remainingMs}ms.`,
+        metadata: {
+          commandId: command.id,
+          requestedPhase: command.requestedPhase,
+          requestedDirection: command.requestedDirection,
+          createdAt: command.createdAt,
+          remainingMs,
+        },
+        createdAt: now.toISOString(),
+      });
+    }
+
+    this.auditLogRepository.create({
+      junctionId: null,
+      eventType: 'CONTROLLER_COMMAND_RECOVERY_COMPLETED',
+      description: `Controller command recovery inspected ${pending.length} pending command(s): ${expiredCommandIds.length} expired, ${rearmed.length} re-armed.`,
+      metadata: { totalPending: pending.length, expiredCommandIds, rearmed },
+      createdAt: now.toISOString(),
+    });
+
+    return { recoveredAt: now.toISOString(), totalPending: pending.length, expiredCommandIds, rearmed };
+  }
+
+  private scheduleTimeout(commandId: string, delayMs: number): void {
+    if (this.scheduledTimeouts.has(commandId)) return;
+    this.scheduledTimeouts.add(commandId);
+    this.timer.schedule(async () => {
+      this.scheduledTimeouts.delete(commandId);
+      try {
+        await this.processTimeout(commandId, new Date());
+      } catch {
+        // Timeout processing is best-effort; a later recovery pass can retry.
+      }
+    }, Math.max(0, delayMs));
   }
 
   private publish(eventType: RealtimeEventType, junctionId: string, data: Record<string, unknown>): void {

@@ -115,3 +115,14 @@ Rationale: core safety/domain/telemetry/scheduler/controller/operator/SSE/dashbo
 - Added: SignalTransitionWorker dispatches next timed-phase command after ACK-confirmed deadline (fail-safe guards).
 - Added: integration tests for scheduler->controller dispatch/ACK/NACK/emergency progression.
 - Remaining limitation: simulated adapter requires external ACK posts (/api/controller/ack) for progression; no auto-ACK and no physical PLC reconciliation on restart (safe by design).
+
+## Update: Startup Worker Wiring and Recovery Fix
+- Fixed: the production entry point (`server.ts` -> `startup.ts`) now starts `SignalTransitionWorker` exactly once, alongside `ManualExpiryWorker`; both start methods are idempotent and `stopRuntime()` clears them on graceful shutdown.
+- Fixed: `RecoveryService.recoverAll()` runs at startup before either worker. It inspects persisted junctions (marking `ONLINE`/`UNKNOWN`/interrupted state `DEGRADED`), then recovers persisted `PENDING` controller commands:
+  - already-expired commands are finalised as `TIMED_OUT`;
+  - future-deadline commands have their remaining timeout re-armed;
+  - commands are never re-dispatched and `actual_state` is never updated without a valid ACK.
+- Added tests: `startup.integration.test.ts` (real composition/startup lifecycle, hard restart, full cycle through the real worker), `signal-transition-worker.test.ts` (idempotent start/stop), and expanded `controller.recovery.test.ts` (expired/re-arm/idempotent/multi-junction recovery).
+- Runtime verified against a throwaway SQLite DB outside the project: full `GREEN->YELLOW->ALL_RED->GREEN` cycle with ACK-only actual updates, plus genuine hard restart with preserved actual state and no false `ONLINE`.
+- Post-fix verification: API 18 files / 109 tests PASS; web 2 files / 10 tests PASS; API/web typecheck + build PASS.
+- Remaining limitation: startup recovery does not issue an automatic physical PLC reconciliation command; a junction remains `DEGRADED` until a valid ACK or explicit operator/emergency reconciliation path confirms state. No hardware/PLC certification claimed.

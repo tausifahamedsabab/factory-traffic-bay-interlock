@@ -119,6 +119,28 @@ sequenceDiagram
   API-->>Ctrl: result
 ``` 
 
+### Startup recovery and worker lifecycle
+```mermaid
+sequenceDiagram
+  participant Node as server.ts
+  participant Startup as startup.ts
+  participant Rec as RecoveryService
+  participant Ctrl as ControllerService
+  participant DB
+  participant W as ManualExpiryWorker / SignalTransitionWorker
+  Node->>Startup: startRuntime(lifecycle)
+  Startup->>Rec: recoverAll(now)
+  Rec->>DB: inspect junctions; mark ONLINE/UNKNOWN/interrupted DEGRADED
+  Rec->>Ctrl: recoverPendingCommands(now)
+  Ctrl->>DB: expire overdue commands OR re-arm remaining timeout
+  Note over Ctrl,DB: Never re-dispatch; never update actual without ACK
+  Startup->>W: start() (idempotent, exactly one interval each)
+  Node->>Node: app.listen(...)
+```
+
+Startup order is deliberate: recovery completes before either background worker starts, so an unconfirmed timed phase cannot be advanced and a recovered command cannot be raced by manual-override expiry. `ManualExpiryWorker.start()` and `SignalTransitionWorker.start()` are idempotent; `stopRuntime()` clears both intervals on graceful shutdown.
+
 ## Notes
 - SSE is not a durable event store.
-- Physical controller state after restart is unknown until reconciliation.
+- Physical controller state after restart is unknown until reconciliation. Startup recovery is fail-safe: it preserves actual state, marks junctions `DEGRADED`, and finalises or re-arms pending command timeouts. It does not issue a reconciliation command or assume the controller is `ONLINE`.
+- The `SignalTransitionWorker` is started by the production entry point (`server.ts` via `startup.ts`), not only in tests; it polls confirmed timed phases and dispatches the next command after the deadline while the controller is `ONLINE`.

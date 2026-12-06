@@ -103,6 +103,13 @@ export class ControllerCommandRepository {
     return row ? map(row) : null;
   }
 
+  listAllPending(): ControllerCommandRecord[] {
+    const rows = this.db.prepare(
+      `SELECT * FROM controller_commands WHERE status = 'PENDING' ORDER BY created_at ASC`,
+    ).all() as Row[];
+    return rows.map(map);
+  }
+
   findLatestByJunction(junctionId: string): ControllerCommandRecord | null {
     const row = this.db.prepare(
       `SELECT * FROM controller_commands WHERE junction_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,

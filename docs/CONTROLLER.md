@@ -16,6 +16,11 @@ Actual state is **never** updated just because a command was sent.
   - Issues commands, processes ACK/NACK/OFFLINE/DELAYED_ACK, handles timeouts
   - Uses shared per-junction `JunctionLock` to serialize ACK/timeout races
   - Uses injected `Timer` abstraction (non-blocking; deterministic in tests)
+  - `recoverPendingCommands()` re-arms or finalises persisted `PENDING` commands after restart
+- `application/services/recovery.service.ts`
+  - `recoverAll()` inspects persisted junction state, then delegates pending-command recovery
+- `startup.ts`
+  - Production lifecycle: recovery first, then idempotent worker starts
 
 ## Command lifecycle
 1. **Validate transition** via existing domain state machine (caller/domain path).
@@ -82,10 +87,14 @@ Read endpoint:
 - `GET /api/controller/junctions/:id/status` -> junction + pending commands.
 
 ## Recovery / reconciliation
-- Pending commands are persisted in DB; after restart they remain visible.
-- Restart does **not** auto-mark controller healthy.
-- Timeout/reconciliation must be processed explicitly (e.g. `processTimeout` / operator reconciliation flow).
-- Normal scheduling remains suspended while controller status is UNKNOWN/OFFLINE/DEGRADED.
+- Pending commands are persisted in DB. On startup, `RecoveryService.recoverAll()` runs before either background worker starts.
+- Junction recovery marks `ONLINE`/`UNKNOWN`/interrupted junctions `DEGRADED`. Restart does **not** auto-mark a controller healthy.
+- Pending-command recovery:
+  - **Already expired** (persisted `created_at` + command timeout <= now): finalised as `TIMED_OUT`, controller `DEGRADED`, actual state preserved.
+  - **Future deadline**: timeout re-armed for the remaining time, so the command cannot remain `PENDING` indefinitely.
+  - Commands are **never** re-dispatched automatically, and recovery never updates `actual_state`.
+- Recovery is idempotent: repeated startup/recovery calls do not duplicate timeout timers or resurrect finalised commands.
+- Normal scheduling remains suspended while controller status is `UNKNOWN`/`OFFLINE`/`DEGRADED`; a valid ACK can reconcile a recovered pending command to `ONLINE`.
 
 ## Concurrency
 - Per-junction lock serializes ACK/timeout processing.
@@ -97,7 +106,8 @@ Read endpoint:
 - No Redis/broker; timer is in-process (tests use fake timer).
 ## Integration update (controller command integration fix)
 - Production wiring connects scheduler and manual GREEN operator requests to ControllerService command dispatch.
-- Scheduler/operator transitions persist desired intent and dispatch controller commands; ctual_state changes only on valid matching ACK.
-- Timed progression after ACK: SignalTransitionWorker polls confirmed timed phases (YELLOW/ALL_RED) and dispatches next command only after deadline is reached and controller is ONLINE.
+- Scheduler/operator transitions persist desired intent and dispatch controller commands; actual_state changes only on valid matching ACK.
+- Timed progression after ACK: `SignalTransitionWorker` is started by the production entry point (`server.ts` -> `startup.ts`), polls confirmed timed phases (YELLOW/ALL_RED), and dispatches the next command only after the deadline is reached and the controller is `ONLINE`.
+- Startup recovery is wired into the same production path: junctions are inspected and marked `DEGRADED` where physical state is unconfirmed, and persisted `PENDING` commands are either finalised as `TIMED_OUT` (already expired) or have their timeout re-armed (future deadline). No command is re-dispatched and no actual state is updated without a valid ACK.
 - POST /api/controller/ack remains the ACK/NACK/OFFLINE/DELAYED_ACK ingestion endpoint. Duplicate/late/unknown/mismatched ACKs are ignored/rejected safely.
-- Remaining limitation: simulated adapter does not auto-ACK; without ACK, progression stalls fail-safe (actual unchanged). No automatic physical reconciliation on restart.
+- Remaining limitation: the simulated adapter does not auto-ACK; without ACK, progression stalls fail-safe (actual unchanged). Startup recovery does not issue a physical reconciliation command, so a junction remains `DEGRADED` until an explicit valid ACK/operator/emergency reconciliation path confirms state.

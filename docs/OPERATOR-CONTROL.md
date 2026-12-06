@@ -37,7 +37,7 @@
 
 ## Manual expiry policy
 - Manual override expiry is persisted (`manual_overrides.expires_at`).
-- `ManualExpiryWorker` runs in the API process lifecycle (started by server, stopped on graceful shutdown) and polls periodically (`MANUAL_EXPIRY_POLL_MS`, default 5000ms). It also runs once on startup for restart recovery.
+- `ManualExpiryWorker` runs in the API process lifecycle (started by the production startup path after `RecoveryService.recoverAll()`, stopped on graceful shutdown) and polls periodically (`MANUAL_EXPIRY_POLL_MS`, default 5000ms). It also runs once on startup for restart recovery.
 - `OperatorControlService.expireManualOverrides(now)` checks expired active overrides deterministically (no blocking sleep), per junction, under the existing per-junction lock.
 - If controller is healthy and junction is stable: override is deactivated, mode returns to `AUTO`, scheduler manual intent is cleared, audit `OPERATOR_MANUAL_OVERRIDE_EXPIRED` is recorded.
 - If controller is `OFFLINE`/`DEGRADED`/`UNKNOWN` or junction is transitioning/pending confirmation: expiry does **not** force unsafe automatic transition. The override is deactivated/expiry is deferred as appropriate, fail-safe state is retained, and an audit reason is recorded (`OPERATOR_MANUAL_OVERRIDE_EXPIRED_BLOCKED_UNSAFE_CONTROLLER` or `OPERATOR_MANUAL_OVERRIDE_EXPIRY_DEFERRED`).
