@@ -9,7 +9,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "stress:telemetry": "node scripts/stress-telemetry.mjs"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
