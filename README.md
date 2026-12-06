@@ -58,7 +58,7 @@ flowchart LR
 
 ## Scheduling & State Machine
 - **State machine:** `GREEN -> YELLOW -> ALL_RED -> GREEN` only. No direct `GREEN -> GREEN`. YELLOW=5s, ALL_RED=2s deadlines.
-- **Scheduler (deterministic):** for each direction, `waitSeconds = min(waitSeconds, 120)`, `queueBonus = min(queueSize, 10) * 5`, `starvationBonus = 1000` when `waitSeconds >= 60` else `0`, and `score = (highestPriority * 100) + queueSize + (waitSeconds * 1) + queueBonus + starvationBonus`. Priorities: `EMERGENCY=4, TRUCK=3, FORKLIFT=2, EMPLOYEE_VEHICLE=1`. Tie-break: higher score, then EMERGENCY presence, then longer wait, then fixed direction order (`NORTH,SOUTH,EAST,WEST`).
+- **Scheduler (deterministic):** for each direction, `priorityScore = highestPriority * 100`, `queueBonus = min(queueSize, 10) * 5` (capped queue bonus), `waitingBonus = min(waitSeconds, 120) * 1` (capped waiting bonus), and `starvationBonus = 1000` when `waitSeconds >= 60` else `0`; `score = priorityScore + queueBonus + waitingBonus + starvationBonus` (verified against `scoreDirection` in `apps/api/src/domain/scheduler/traffic-scheduler.ts`). Priorities: `EMERGENCY=4, TRUCK=3, FORKLIFT=2, EMPLOYEE_VEHICLE=1`. Tie-break: higher score, then EMERGENCY presence, then longer wait, then fixed direction order (`NORTH,SOUTH,EAST,WEST`).
 - **Emergency preemption:** emergency arrivals mark emergency intent and preempt via safe transition sequence; no transition skipping.
 - **Manual control:** operator sends intent (`MANUAL_GREEN_REQUEST` / `RETURN_TO_AUTOMATIC`), never raw signal states.
 - **Actual confirmation:** desired state may change before physical confirmation; actual state is confirmed only via valid controller ACK path.
@@ -138,6 +138,7 @@ Backend (`apps/api`):
 - `PORT` (default `4000`)
 - `CORS_ORIGIN` (default `http://localhost:5173`)
 - `DB_PATH` (default `./data/factory-traffic.db`)
+- `MANUAL_EXPIRY_POLL_MS` (default `5000`, minimum `250`; manual-override expiry worker poll interval)
 
 Frontend (`apps/web`, optional):
 - `VITE_API_BASE_URL` (default `/api`)
@@ -151,6 +152,7 @@ npm run build -w apps/api
 npm run test -w apps/api
 
 npm run typecheck -w apps/web
+npm run test -w apps/web
 npm run build -w apps/web
 
 # Stress runner (API must be running)

@@ -2,6 +2,8 @@
 
 Status legend: **PASS** = implemented with evidence; **PARTIAL** = implemented but incomplete/limited; **NOT IMPLEMENTED** = missing.
 
+**Current verified baseline (commit `74f7a5c`):** API 121 tests passing, web 17 tests passing (138 total). Test counts cited in historical milestone reviews are snapshots from their audit dates and are superseded by these figures where they differ.
+
 | Requirement | Implementation location | Verification evidence | Status |
 |---|---|---|---|
 | Safe signal transitions (`GREEN->YELLOW->ALL_RED->GREEN`, 5s/2s) | `apps/api/src/domain/state-machine/*`, `junction-transition.ts` | `signal-state-machine.test.ts`, `junction.service.test.ts`, reliability suite | PASS |
@@ -21,7 +23,7 @@ Status legend: **PASS** = implemented with evidence; **PARTIAL** = implemented b
 | Multi-junction isolation | per-junction lock/state/queries, SSE filter | `multi-junction-isolation.test.ts`, SSE filter test | PASS |
 | Operator dashboard | `apps/web/src/App.tsx` | web typecheck/build; Playwright smoke test against a running API (dashboard rendered, REST/SSE calls returned 200, no console errors) | PASS (code/build + browser smoke verified) |
 | Real-time updates (SSE) | `apps/api/src/realtime/*`, web `sse.ts` | SSE/bus tests, web build | PASS (in-memory/best-effort, not durable) |
-| Concurrent stress testing | `apps/api/src/reliability/*`, `scripts/stress-telemetry.mjs` | `npm run test -w apps/api` (18 files/109 tests), stress runner provided | PARTIAL (automated stress + runner; no formal p95 benchmark) |
+| Concurrent stress testing | `apps/api/src/reliability/*`, `scripts/stress-telemetry.mjs` | `npm run test -w apps/api` (121 tests at commit `74f7a5c`; historical milestone snapshot was 18 files/109 tests), stress runner provided | PARTIAL (automated stress + runner; no formal p95 benchmark) |
 
 ## Notes
 - No requirement was marked PASS without code location and test/verification evidence.

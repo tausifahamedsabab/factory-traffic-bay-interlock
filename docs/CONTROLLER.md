@@ -75,16 +75,15 @@ Request (adapted to existing phase model; sample map shape may be included but `
   "outcome": "ACK",
   "reported_phase": "YELLOW",
   "reported_direction": "NORTH",
-  "reported_state": { "NORTH": "GREEN", "SOUTH": "RED", "EAST": "RED", "WEST": "RED" },
   "delay_ms": 1000,
   "reason": "Simulated controller response"
 }
 ```
 Outcomes: `ACK | NACK | OFFLINE | DELAYED_ACK`.  
-Validation: Zod schema; unknown/mismatched command rejected; non-pending safely ignored.
+Validation: Zod schema (`controllerAckSchema` in `apps/api/src/routes/controller.schemas.ts`); `reported_phase` must be `GREEN | YELLOW | ALL_RED` and is authoritative. The legacy `reported_state` map field is accepted by the schema for compatibility but ignored by the service - do not rely on it. Unknown/mismatched command rejected; non-pending safely ignored.
 
 Read endpoint:
-- `GET /api/controller/junctions/:id/status` -> junction + pending commands.
+- `GET /api/controller/junctions/:id/status` -> `{ junction, pendingCommands, lastCommand }` (`lastCommand` is the most recent command for the junction, or `null`).
 
 ## Recovery / reconciliation
 - Pending commands are persisted in DB. On startup, `RecoveryService.recoverAll()` runs before either background worker starts.

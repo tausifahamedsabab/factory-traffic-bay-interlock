@@ -126,3 +126,10 @@ Rationale: core safety/domain/telemetry/scheduler/controller/operator/SSE/dashbo
 - Runtime verified against a throwaway SQLite DB outside the project: full `GREEN->YELLOW->ALL_RED->GREEN` cycle with ACK-only actual updates, plus genuine hard restart with preserved actual state and no false `ONLINE`.
 - Post-fix verification: API 18 files / 109 tests PASS; web 2 files / 10 tests PASS; API/web typecheck + build PASS.
 - Remaining limitation: startup recovery does not issue an automatic physical PLC reconciliation command; a junction remains `DEGRADED` until a valid ACK or explicit operator/emergency reconciliation path confirms state. No hardware/PLC certification claimed.
+
+## Update: Final Verification at Commit `74f7a5c` (supersedes earlier counts)
+
+- Current verified commit: `74f7a5c9567e67b4db9a04a95f3cf6bd22af5646` (`fix(api): enforce assessment NORTH-SOUTH/EAST-WEST conflict pairs and fix SSE heartbeat liveness`), pushed to `origin/main`.
+- Current verified results at this commit: API 121 tests passing (`npm run test -w apps/api`), web 17 tests passing (`npm run test -w apps/web`), API/web typecheck and production builds PASS.
+- The verification tables and post-fix bullets in earlier sections of this document (e.g. API 14 files/78 tests, API 18 files/109 tests, web 2 files/10 tests, "Frontend tests NOT RUN") are **historical milestone snapshots** from their respective audit dates. They are retained as the historical record and must not be read as current results; this section supersedes them.
+- Conflict-rule status at `74f7a5c`: assessment pairs NORTH+SOUTH and EAST+WEST are enforced in the domain/service layer (see `docs/SAFETY-AND-SCHEDULING.md`); earlier cross-axis descriptions in historical sections are superseded.

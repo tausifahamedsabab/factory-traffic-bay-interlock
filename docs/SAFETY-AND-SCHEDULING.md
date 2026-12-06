@@ -35,7 +35,7 @@ Priority weights:
 - FORKLIFT = 2
 - EMPLOYEE_VEHICLE = 1
 
-Deterministic score (as implemented): `priorityWeight * 1000 + queueCount + waitMinutes` (+ starvation boost after threshold, default 60s).
+Deterministic score (as implemented in `traffic-scheduler.ts` `scoreDirection`): `score = priorityScore + queueBonus + waitingBonus + starvationBonus`, where `priorityScore = highestPriority * 100`, `queueBonus = min(queueSize, 10) * 5` (capped queue bonus), `waitingBonus = min(waitSeconds, 120) * 1` (capped waiting bonus), and `starvationBonus = 1000` when `waitSeconds >= 60` else `0`.
 Tie-breakers: higher score, emergency presence, longer wait, fixed direction order (`NORTH,SOUTH,EAST,WEST`).
 
 ## Emergency preemption

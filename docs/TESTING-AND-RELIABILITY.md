@@ -5,7 +5,7 @@
 - **Service/integration-style tests**: telemetry, scheduler, operator control, controller command lifecycle, recovery (`apps/api/src/application/services/*.test.ts`), plus production startup lifecycle (`apps/api/src/startup.integration.test.ts`).
 - **Realtime tests**: event bus + SSE HTTP stream behavior (`apps/api/src/realtime/*.test.ts`).
 - **Reliability suite**: safety invariants, concurrency stress, multi-junction isolation (`apps/api/src/reliability/*.test.ts`).
-- **Frontend**: TypeScript + production build (no frontend unit/E2E test harness configured in this milestone).
+- **Frontend**: Vitest unit tests (`apps/web/src/lib/*.test.ts` - SSE client reliability + dashboard helpers; 17 tests passing at commit `74f7a5c`), TypeScript typecheck, and production build. No Playwright E2E harness is configured (browser verification was performed manually via Playwright during QA sessions; see limitations below).
 
 ## Commands
 ```bash
@@ -15,6 +15,7 @@ npm run build -w apps/api
 npm run test -w apps/api
 
 npm run typecheck -w apps/web
+npm run test -w apps/web
 npm run build -w apps/web
 
 # repeatable stress runner (requires running API)
@@ -22,6 +23,8 @@ npm run dev:api
 npm run stress:telemetry -w apps/api -- --base http://localhost:4000 --junction j-stress --count 100 --mode arrivals
 npm run stress:telemetry -w apps/api -- --base http://localhost:4000 --junction j-stress --count 100 --mode mixed
 ```
+
+**Current verified results at commit `74f7a5c`:** API 121 tests passing (`npm run test -w apps/api`), web 17 tests passing (`npm run test -w apps/web`) - 138 total. Test counts cited in earlier milestone review documents (e.g. API 109 / web 10) are historical snapshots and are superseded by these figures.
 
 ## Safety invariant checklist (covered by tests)
 - Conflicting greens rejected (assessment pairs NORTH+SOUTH and EAST+WEST) - domain invariant + service-level tests (`safety-invariants.test.ts`, `assessment-conflict-rules.test.ts`) covering manual/signal-change, emergency, concurrent, ACK, clearance, and multi-junction isolation paths.

@@ -21,6 +21,13 @@ Base URL (local dev): `http://localhost:4000` (API is served under `/api`)
 { "status": "ok", "service": "factory-traffic-bay-interlock-api" }
 ```
 
+### GET `/api`
+- **Purpose:** service information.
+- **200**
+```json
+{ "message": "Factory Traffic & Bay Interlock API" }
+```
+
 ## Junctions
 ### POST `/api/junctions`
 - **Purpose:** create a junction with safe defaults.
@@ -29,6 +36,7 @@ Base URL (local dev): `http://localhost:4000` (API is served under `/api`)
 { "id": "junction-b", "name": "Factory Junction B", "configuration": { "manual_override_enabled": true, "max_manual_duration_seconds": 300 } }
 ```
 - **Validation:** `id` required, `name` required, `configuration.max_manual_duration_seconds` positive int <= 3600.
+- **Note:** `configuration` (`manual_override_enabled`, `max_manual_duration_seconds`) is accepted and validated and recorded in the `JUNCTION_CREATED` audit metadata, but is **not currently consumed** by junction creation or manual-command enforcement (manual duration limits are the operator service defaults, 10..600 seconds).
 - **201** returns `{ "status":"ok", "data": <junction> }`.
 - **409** `JUNCTION_ALREADY_EXISTS` if duplicate.
 
@@ -99,7 +107,8 @@ Base URL (local dev): `http://localhost:4000` (API is served under `/api`)
 ```json
 { "junction_id":"junction-1", "command_id":"cmd-001", "outcome":"ACK", "reported_phase":"YELLOW", "reported_direction":"NORTH", "delay_ms":1000, "reason":"optional" }
 ```
-- **Validation:** `outcome` in `ACK|NACK|OFFLINE|DELAYED_ACK`; `reported_phase` in `GREEN|YELLOW|ALL_RED` (optional); `delay_ms` 0..60000.
+- **Validation:** `outcome` in `ACK|NACK|OFFLINE|DELAYED_ACK`; `reported_phase` in `GREEN|YELLOW|ALL_RED` (optional); `reported_direction` in `NORTH|SOUTH|EAST|WEST` (optional, nullable); `delay_ms` 0..60000; `reason` max 500 chars.
+- **Note:** `reported_phase` is authoritative. The legacy `reported_state` map field is accepted by the schema for compatibility but is ignored by the service.
 - **200**
 ```json
 { "status":"ok", "message":"...", "data": { "command":{...}, "junction":{...}, "scheduled":false, "duplicate":false } }
@@ -108,7 +117,7 @@ Base URL (local dev): `http://localhost:4000` (API is served under `/api`)
 
 ### GET `/api/controller/junctions/:id/status`
 - **Purpose:** junction controller state + pending commands.
-- **200** `{ "status":"ok", "data": { "junction":{...}, "pendingCommands":[...] } }`
+- **200** `{ "status":"ok", "data": { "junction":{...}, "pendingCommands":[...], "lastCommand":{...} | null } }` (`lastCommand` is the most recent controller command for the junction, or `null` if none exists)
 - **404** `JUNCTION_NOT_FOUND`.
 
 ## Audit History
@@ -126,7 +135,8 @@ Base URL (local dev): `http://localhost:4000` (API is served under `/api`)
 - **Purpose:** server-to-client real-time events (SSE). Commands still use REST.
 - **Query:** optional `junction_id` filter.
 - **Headers:** `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`.
-- **Events:** `system.connected`, `system.resync_required`, `junction.created/updated`, `telemetry.received`, `queue.updated`, `scheduler.decision`, `emergency.activated`, `operator.manual_requested/automatic_requested/manual_expired`, `controller.acknowledged/rejected/offline/degraded`, `signal.transition.started`, `signal.state.changed` (where emitted).
+- **Events (actually emitted):** `system.connected`, `system.heartbeat` (liveness-only frames sent directly to each client every 15s; not domain events and not recorded for replay), `system.resync_required`, `junction.created`, `junction.updated`, `signal.transition.started`, `signal.state.changed`, `queue.updated`, `telemetry.received`, `scheduler.decision`, `emergency.activated`, `operator.manual_requested`, `operator.automatic_requested`, `operator.manual_expired`, `controller.command.pending`, `controller.acknowledged`, `controller.rejected`, `controller.offline`, `controller.degraded`, `controller.timed_out`.
+- **Declared but not currently emitted:** `signal.transition.completed`, `emergency.cleared`, `system.recovery.completed` exist in the `RealtimeEventType` union (`apps/api/src/realtime/event-bus.ts`) but have no publish site at commit `74f7a5c`.
 - **Envelope**
 ```json
 { "event_id":"uuid","event_type":"queue.updated","timestamp":"ISO-8601","junction_id":"j-1","version":1,"data":{} }

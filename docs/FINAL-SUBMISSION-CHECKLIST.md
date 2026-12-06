@@ -2,8 +2,8 @@
 
 **Project:** Factory Traffic & Bay Interlock System  
 **Repo:** https://github.com/tausifahamedsabab/factory-traffic-bay-interlock  
-**Audited commit:** `7a8666fd34cb11a8314a4b622f861ea24f545e34` (original audit)  
-**Post-fix baseline:** `d9fed86f0cc4a029b483c79de864f8763d853aa2` + startup worker/recovery fix on `main`  
+**Current verified commit:** `74f7a5c9567e67b4db9a04a95f3cf6bd22af5646` (`74f7a5c`)
+**Original audit:** `7a8666fd34cb11a8314a4b622f861ea24f545e34`; **post-fix baseline at that time:** `d9fed86f0cc4a029b483c79de864f8763d853aa2` + startup worker/recovery fix on `main`. Historical results below are labelled with their audit dates; current figures are at `74f7a5c` (API 121 tests, web 17 tests passing).
 **Audit date:** 2026-12-06 (local environment)  
 **Note:** Original assessment PDF/document was not found in the repository; audit based on explicit requirements provided for final audit + repository evidence.
 
@@ -54,9 +54,10 @@ Performed in: `E:\Temp\opencode\final-audit-clone2` (fresh clone)
 | Install | `npm ci --ignore-scripts` | PASS (lockfile synced). `npm install` with native build scripts may require local C++ build tools for `better-sqlite3` on some Windows setups (environment prerequisite). |
 | API typecheck | `npm run typecheck -w apps/api` | PASS |
 | API build | `npm run build -w apps/api` | PASS |
-| API tests | `npm run test -w apps/api` | PASS (post-fix working tree: 18 files, 109 tests; original clone audit: 16 files, 94 tests) |
+| API tests | `npm run test -w apps/api` | PASS (current at `74f7a5c`: 121 tests; historical snapshots: post-fix working tree 18 files/109 tests, original clone audit 16 files/94 tests) |
 | Web typecheck | `npm run typecheck -w apps/web` | PASS |
 | Web build | `npm run build -w apps/web` | PASS |
+| Web tests | `npm run test -w apps/web` | PASS (current at `74f7a5c`: 17 tests; historical snapshot in earlier reviews: 10 tests) |
 
 ## Security / hygiene
 
