@@ -1,0 +1,182 @@
+# Factory Traffic & Bay Interlock System
+
+## Project Overview
+The Factory Traffic & Bay Interlock System is a Node.js/TypeScript monorepo that models safe coordination of vehicle movement across factory junctions/bays. It handles vehicle telemetry ingestion, priority-aware scheduling, emergency preemption, manual operator control, controller command/acknowledgement simulation, audit logging, SQLite persistence, and a React operator dashboard with real-time SSE updates.
+
+This repository is an **assessment implementation with a simulated controller adapter** (not a certified production PLC safety system). It demonstrates safety-oriented backend domain logic, concurrency controls, and operational visibility.
+
+## Key Features
+- Framework-independent domain engine (state machine, safety invariants, scheduler) in `apps/api/src/domain`.
+- Safe signal transition enforcement: `GREEN -> YELLOW -> ALL_RED -> GREEN` (5s yellow, 2s all-red deadlines).
+- SQLite persistence (`better-sqlite3`) with migrations/schema init, audit logs, queue/sequence state, controller commands, operator requests/overrides.
+- Telemetry ingestion with validation, idempotent dedupe (`event_id`), per-vehicle/per-junction sequence checks, and atomic queue mutation.
+- Priority scheduler (EMERGENCY > TRUCK > FORKLIFT > EMPLOYEE_VEHICLE) with starvation protection and deterministic tie-breaking.
+- Controller simulation + fault tolerance: desired vs actual state, ACK/NACK/OFFLINE/DELAYED_ACK, timeout/degraded handling.
+- Manual operator commands (intent-only) and junction management APIs.
+- Real-time dashboard updates via SSE (`/api/events/stream`) plus REST fallback refresh.
+- React/Vite dashboard for junction status, queues, telemetry simulation, operator controls, controller simulation, and audit history.
+
+## Screenshots / Demo
+No fabricated screenshots are included. To capture real screenshots locally:
+1. Start API and web (`npm run dev`).
+2. Open `http://localhost:5173`.
+3. Capture Overview, Junction Detail (desired vs actual), Telemetry, Operator Controls, and Audit History.
+
+## Technology Stack
+- **Backend:** Node.js, Express 5, TypeScript (ESM, strict), Zod, better-sqlite3, Vitest
+- **Frontend:** React 19, Vite 8, TypeScript, Tailwind CSS 4, Lucide icons (Recharts/TanStack Table/Motion installed)
+- **Realtime:** Server-Sent Events (SSE)
+- **Storage:** SQLite (file-based)
+
+## System Architecture
+```mermaid
+flowchart LR
+  UI[React Dashboard\napps/web] -->|REST commands/queries| API[Express API\napps/api]
+  UI <-->|SSE stream| SSE[/GET /api/events/stream/]
+  API --> APP[App/Routes/Validation]
+  APP --> SVC[Application Services\nTelemetry/Scheduler/Controller/Operator]
+  SVC --> DOMAIN[Domain Engine\nState Machine + Safety + Scheduler]
+  SVC --> REPO[Repositories]
+  REPO --> DB[(SQLite)]
+  SVC --> CTRL[Controller Adapter\nSimulated]
+  SVC --> BUS[Realtime Event Bus]
+  BUS --> SSE
+  SVC --> AUDIT[Audit Logs]
+  AUDIT --> DB
+```
+
+## Architecture & Concurrency Strategy
+- **Separation of concerns:** routes validate/translate HTTP; services orchestrate use cases; domain enforces safety/state rules; repositories handle SQL; infrastructure owns DB/controller/SSE wiring.
+- **Framework-independent domain:** domain modules do not import Express. Controller is abstracted behind `ControllerAdapter`.
+- **Per-junction serialization:** `JunctionLock` serializes critical per-junction operations (scheduler transitions, operator commands, controller ack/timeout handling) to avoid races.
+- **Atomic DB mutations:** telemetry event + queue + sequence + audit are applied in a SQLite transaction; dedupe uses UNIQUE `event_id` + transaction-safe handling.
+- **Idempotency:** telemetry dedupe by `event_id`; operator commands dedupe by `request_id`.
+- **Realtime:** in-memory event bus (bounded buffer) publishes after successful mutations; SSE fans out to clients. SSE is not durable.
+- **Multi-junction isolation:** junction-scoped records/locks/state; SSE supports `junction_id` filter.
+
+## Scheduling & State Machine
+- **State machine:** `GREEN -> YELLOW -> ALL_RED -> GREEN` only. No direct `GREEN -> GREEN`. YELLOW=5s, ALL_RED=2s deadlines.
+- **Scheduler:** deterministic score = `(priorityWeight * 1000) + queueCount + waitMinutes`, starvation boost after 60s (configurable in code). Tie-break: higher score, then EMERGENCY presence, then longer wait, then fixed direction order.
+- **Emergency preemption:** emergency arrivals mark emergency intent and preempt via safe transition sequence; no transition skipping.
+- **Manual control:** operator sends intent (`MANUAL_GREEN_REQUEST` / `RETURN_TO_AUTOMATIC`), never raw signal states.
+- **Actual confirmation:** desired state may change before physical confirmation; actual state is confirmed only via valid controller ACK path.
+
+## Safety Invariants
+- Cross-axis conflicting greens are blocked by domain invariant (`NORTH/EAST/WEST` and `SOUTH/EAST/WEST` conflicts; same-axis N/S and E/W parallel allowed by implemented model).
+- No transition skipping; timed phases require deadlines.
+- Queue counts cannot go negative (invalid clears rejected).
+- Duplicate/stale telemetry does not corrupt state.
+- Stale/unknown/late controller ACKs do not override confirmed state.
+- Unsafe/unknown/offline controller states block unsafe manual actions and scheduler execution paths where guarded.
+- Junction state changes are junction-scoped.
+
+## Controller Simulation & Fault Tolerance
+- `ControllerAdapter` + `SimulatedControllerAdapter` (deterministic, no hardware).
+- Controller command lifecycle persisted (`controller_commands`) with statuses/outcomes/timestamps.
+- Supports `ACK`, `NACK`, `OFFLINE`, `DELAYED_ACK` (endpoint) and timeout handling.
+- NACK/OFFLINE/TIMEOUT preserve last confirmed actual state and mark degraded/offline as appropriate.
+- Duplicate/late ACKs are safely ignored; ACK-vs-timeout race is serialized per junction.
+
+## Crash Recovery Protocol
+- **Restored from SQLite:** junctions, queues, telemetry events, sequence state, audit logs, scheduler state, controller commands, operator requests/manual overrides.
+- **On restart:** backend reconstructs services from DB; SSE connections are dropped and clients must reconnect/resync.
+- **Pending transitions/commands:** pending controller commands remain persisted; they are not auto-assumed successful. Recovery/reconciliation requires valid controller confirmation/timeout processing.
+- **Controller state after restart/failure:** do not assume physical signal state. If uncertain, remain `UNKNOWN`/degraded behavior until reconciled.
+- **Manual override expiry:** expiry deadline is persisted; expiry processing is deterministic (service method) and does not silently restore expired overrides.
+- **SSE:** not durable; on missed/evicted events client receives `system.resync_required` and refetches authoritative REST snapshots.
+
+## API Documentation
+See [`docs/API.md`](docs/API.md) for endpoint details (health, telemetry, junctions, queues, operator commands, controller ACK/status, history, SSE stream).
+
+## Installation & Local Development
+### Prerequisites
+- Windows PowerShell (commands below verified for PowerShell)
+- Node.js (project currently runs with Node v24.x in this environment) and npm
+- No Docker/Redis/PostgreSQL required
+
+### Setup (PowerShell)
+```powershell
+git clone https://github.com/tausifahamedsabab/factory-traffic-bay-interlock.git
+cd factory-traffic-bay-interlock
+npm install
+Copy-Item .env.example .env
+```
+
+### Run (two terminals recommended)
+Terminal 1 (API):
+```powershell
+npm run dev:api
+```
+Terminal 2 (Web):
+```powershell
+npm run dev:web
+```
+
+Or run both together:
+```powershell
+npm run dev
+```
+
+- API: `http://localhost:4000` (health: `/api/health`)
+- Web: `http://localhost:5173` (Vite proxies `/api` to `http://localhost:4000` in dev)
+
+### Build / Typecheck
+```powershell
+npm run typecheck
+npm run build
+```
+
+## Environment Variables
+See [`.env.example`](.env.example).
+
+Backend (`apps/api`):
+- `NODE_ENV` (`development|test|production`, default `development`)
+- `PORT` (default `4000`)
+- `CORS_ORIGIN` (default `http://localhost:5173`)
+- `DB_PATH` (default `./data/factory-traffic.db`)
+
+Frontend (`apps/web`, optional):
+- `VITE_API_BASE_URL` (default `/api`)
+- `VITE_API_PROXY_TARGET` (Vite dev proxy target, default `http://localhost:4000`)
+
+## Testing & Stress Testing
+```powershell
+npm run typecheck -w apps/api
+npm run build -w apps/api
+npm run test -w apps/api
+
+npm run typecheck -w apps/web
+npm run build -w apps/web
+
+# Stress runner (API must be running)
+npm run stress:telemetry -w apps/api -- --base http://localhost:4000 --junction j-stress --count 100 --mode arrivals
+```
+
+See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for coverage and limitations.
+
+## Assumptions / Questions / Requirement Issues
+- **Controller is simulated** (no real PLC/hardware integration). Physical state cannot be known after restart without controller reconciliation.
+- **Signal model:** implementation uses junction phase state (`GREEN/YELLOW/ALL_RED`) plus scheduler direction intent; conflict invariant is cross-axis (N/S parallel allowed, E/W parallel allowed). The prompt text mentioning N/S and E/W never green simultaneously conflicts with the existing implemented/tested model; code/tests were kept consistent with implemented model.
+- **Emergency mode visibility:** scheduler emergency state is internal; dashboard shows mode/desired/actual/controller/queues and SSE-driven refreshes.
+- **Manual expiry enforcement:** deadlines are persisted, but expiry processing is invoked via service method (no background broker/worker).
+- **SSE durability:** best-effort replay from bounded in-memory buffer only; `system.resync_required` triggers snapshot refetch.
+- **AuthN/AuthZ:** not implemented. Operator/command endpoints should be protected before real deployment.
+- **No Redis/message broker** by design constraint.
+
+## Implementation Status & Next Steps
+**Implemented (with evidence/tests):** domain state machine + safety invariants, SQLite persistence, telemetry ingestion/dedupe/sequence handling, deterministic scheduler + emergency preemption, controller adapter/ACK-NACK-OFFLINE-timeout lifecycle, operator commands + junction management + audit history, React dashboard, SSE realtime updates, concurrency/reliability tests.
+
+**Partial / next steps:**
+- Fully wire every scheduler transition path through controller command issuance + ACK-confirmed actual-state updates end-to-end.
+- Add Playwright E2E automation (currently not configured).
+- Add explicit expiry/reconciliation background tick (or operator-triggered endpoint) for manual override expiry and pending-command timeout recovery.
+- Add authentication/authorization and audit actor hardening for operator/controller endpoints.
+- Add formal load/perf benchmark capture (p95/throughput) in controlled environment.
+
+## AI/Tool Usage
+- **Tools used:** OpenCode (coding agent), Node.js/npm, TypeScript, Vitest, Vite, Git/GitHub.
+- **AI assistance:** AI was used to inspect code, implement milestones, write/refactor tests/docs, and run verification commands.
+- **Validation:** changes were checked with actual `typecheck`, `build`, and `vitest` runs (reported above/in milestone commits). No fabricated test results, screenshots, or performance numbers.
+
+## License
+No license file is currently included. Add a license before external distribution if required.
