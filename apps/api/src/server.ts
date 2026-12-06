@@ -1,4 +1,4 @@
-import { app, db, manualExpiryWorker } from './app.js';
+﻿import { app, db, manualExpiryWorker, signalTransitionWorker } from './app.js';
 import { env } from './config/env.js';
 
 manualExpiryWorker.start();
@@ -11,6 +11,7 @@ const server = app.listen(env.PORT, () => {
 const shutdown = (signal: string) => {
   console.log(`[api] received ${signal}, shutting down`);
   manualExpiryWorker.stop();
+  signalTransitionWorker.stop();
   server.close(() => {
     try {
       db.close();
@@ -23,3 +24,4 @@ const shutdown = (signal: string) => {
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+

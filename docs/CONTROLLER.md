@@ -95,3 +95,9 @@ Read endpoint:
 ## Limitations
 - Scheduler path still contains legacy direct-transition behavior in some internal flows; Milestone 5 adds controller command lifecycle, endpoint, timeout/ack handling, and safety guards. Full end-to-end scheduler->controller command issuance can be wired further using `ControllerService.issuePhaseCommand()`.
 - No Redis/broker; timer is in-process (tests use fake timer).
+## Integration update (controller command integration fix)
+- Production wiring connects scheduler and manual GREEN operator requests to ControllerService command dispatch.
+- Scheduler/operator transitions persist desired intent and dispatch controller commands; ctual_state changes only on valid matching ACK.
+- Timed progression after ACK: SignalTransitionWorker polls confirmed timed phases (YELLOW/ALL_RED) and dispatches next command only after deadline is reached and controller is ONLINE.
+- POST /api/controller/ack remains the ACK/NACK/OFFLINE/DELAYED_ACK ingestion endpoint. Duplicate/late/unknown/mismatched ACKs are ignored/rejected safely.
+- Remaining limitation: simulated adapter does not auto-ACK; without ACK, progression stalls fail-safe (actual unchanged). No automatic physical reconciliation on restart.

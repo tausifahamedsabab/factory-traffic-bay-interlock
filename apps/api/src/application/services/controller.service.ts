@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError } from '../../domain/errors/domain-error.js';
 import type { SignalPhase } from '../../domain/types/signal.types.js';
+import { computeTransitionDeadline } from '../../domain/state-machine/signal-state-machine.js';
 import type { VehicleDirection } from '../../domain/types/vehicle.types.js';
 import type { Junction } from '../../domain/types/junction.types.js';
 import { AuditLogRepository } from '../../infrastructure/repositories/audit-log.repository.js';
@@ -43,8 +44,17 @@ export interface CommandProcessResult {
   scheduled?: boolean;
 }
 
+export interface ControllerAckConfirmed {
+  junctionId: string;
+  commandId: string;
+  phase: SignalPhase;
+  direction: VehicleDirection | null;
+  at: Date;
+}
+
 export class ControllerService {
   private readonly timeoutMs: number;
+  private readonly onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void;
 
   constructor(
     private readonly junctionRepository: JunctionRepository,
@@ -53,22 +63,33 @@ export class ControllerService {
     private readonly adapter: ControllerAdapter,
     private readonly lock: JunctionLock,
     private readonly timer: Timer = realTimer,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void },
   ) {
     this.timeoutMs = options?.timeoutMs ?? 5000;
+    this.onAckConfirmed = options?.onAckConfirmed;
   }
 
   async issuePhaseCommand(input: IssueCommandInput, now: Date = new Date()): Promise<CommandProcessResult> {
-    return this.lock.runExclusive(input.junctionId, async () => {
+    return this.lock.runExclusive(input.junctionId, async () => this.issuePhaseCommandUnlocked(input, now));
+  }
+
+  /** Caller must hold junction lock. */
+  async issuePhaseCommandUnlocked(input: IssueCommandInput, now: Date = new Date()): Promise<CommandProcessResult> {
       const junction = this.requireJunction(input.junctionId);
       const commandId = input.commandId ?? randomUUID();
       const createdAt = now.toISOString();
+
+      // Prevent conflicting concurrent commands for same junction.
+      const pending = this.commandRepository.findLatestPendingByJunction(junction.id);
+      if (pending) {
+        throw new DomainError('TRANSITION_IN_PROGRESS', `Junction ${junction.id} already has pending controller command ${pending.id}.`, { junctionId: junction.id, pendingCommandId: pending.id });
+      }
 
       // Persist desired state only (never treat as confirmed actual).
       const updated = this.junctionRepository.updateState(junction.id, {
         desiredState: input.requestedPhase,
         actualState: junction.actualState, // unchanged until ACK
-        controllerStatus: junction.controllerStatus === 'OFFLINE' ? 'OFFLINE' : 'UNKNOWN',
+        controllerStatus: junction.controllerStatus === 'UNKNOWN' ? 'UNKNOWN' : junction.controllerStatus,
         transitionStartedAt: junction.transitionStartedAt,
         transitionDeadlineAt: junction.transitionDeadlineAt,
         updatedAt: createdAt,
@@ -126,7 +147,6 @@ export class ControllerService {
       this.timer.schedule(() => { void this.processTimeout(commandId, new Date()).catch(() => undefined); }, this.timeoutMs);
 
       return { command: this.commandRepository.findById(commandId)!, junction: this.requireJunction(input.junctionId), message: 'Command sent; awaiting acknowledgement.' };
-    });
   }
 
   async processAcknowledgement(input: AckInput, now: Date = new Date()): Promise<CommandProcessResult> {
@@ -139,7 +159,7 @@ export class ControllerService {
       return { command: cmd, junction, message: `Delayed ACK scheduled in ${delayMs}ms.`, scheduled: true };
     }
 
-    return this.lock.runExclusive(input.junctionId, async () => {
+    const result = await this.lock.runExclusive(input.junctionId, async () => {
       const junction = this.requireJunction(input.junctionId);
       const command = this.commandRepository.findById(input.commandId);
       if (!command || command.junctionId !== input.junctionId) {
@@ -169,16 +189,20 @@ export class ControllerService {
         }
 
         this.commandRepository.markFinal({ id: command.id, status: 'ACKED', outcome: 'ACK', reason: input.reason ?? null, reportedPhase, reportedDirection: input.reportedDirection ?? command.requestedDirection, updatedAt: now.toISOString(), ackedAt: now.toISOString() });
+        // On confirmed timed phase, set deadline for next step progression; on GREEN clear deadlines.
+        const transitionStartedAt = now.toISOString();
+        const transitionDeadlineAt = computeTransitionDeadline(reportedPhase, now);
         this.junctionRepository.updateState(input.junctionId, {
           desiredState: command.requestedPhase,
           actualState: command.requestedPhase, // confirmed actual
           controllerStatus: 'ONLINE',
-          transitionStartedAt: junction.transitionStartedAt,
-          transitionDeadlineAt: junction.transitionDeadlineAt,
+          transitionStartedAt: reportedPhase === 'GREEN' ? null : transitionStartedAt,
+          transitionDeadlineAt,
           updatedAt: now.toISOString(),
         });
-        this.auditLogRepository.create({ junctionId: input.junctionId, eventType: 'CONTROLLER_ACKED', description: `Controller ACKed command ${command.id}; actual state confirmed as ${reportedPhase}.`, metadata: { commandId: command.id, reportedPhase, reportedDirection: input.reportedDirection ?? command.requestedDirection }, createdAt: now.toISOString() });
-        return { command: this.commandRepository.findById(command.id)!, junction: this.requireJunction(input.junctionId), message: 'ACK processed; actual state updated.' };
+        this.auditLogRepository.create({ junctionId: input.junctionId, eventType: 'CONTROLLER_ACKED', description: `Controller ACKed command ${command.id}; actual state confirmed as ${reportedPhase}.`, metadata: { commandId: command.id, reportedPhase, reportedDirection: input.reportedDirection ?? command.requestedDirection, transitionDeadlineAt }, createdAt: now.toISOString() });
+        const confirmedEvent = { junctionId: input.junctionId, commandId: command.id, phase: reportedPhase, direction: (input.reportedDirection ?? command.requestedDirection) as VehicleDirection | null, at: now };
+        return { command: this.commandRepository.findById(command.id)!, junction: this.requireJunction(input.junctionId), message: 'ACK processed; actual state updated.', confirmedEvent } as CommandProcessResult & { confirmedEvent?: ControllerAckConfirmed };
       }
 
       if (input.outcome === 'NACK') {
@@ -194,6 +218,12 @@ export class ControllerService {
       this.auditLogRepository.create({ junctionId: input.junctionId, eventType: 'CONTROLLER_OFFLINE', description: `Controller reported OFFLINE for command ${command.id}; desired state not assumed applied.`, metadata: { commandId: command.id, reason: input.reason ?? null, preservedActualState: junction.actualState }, createdAt: now.toISOString() });
       return { command: this.commandRepository.findById(command.id)!, junction: this.requireJunction(input.junctionId), message: 'OFFLINE processed; controller marked OFFLINE and actual state preserved.' };
     });
+    const confirmedEvent = (result as any).confirmedEvent as ControllerAckConfirmed | undefined;
+    if (confirmedEvent && this.onAckConfirmed) {
+      try { await this.onAckConfirmed(confirmedEvent); } catch (err) { console.error('[controller] onAckConfirmed failed', err); }
+    }
+    if ((result as any).confirmedEvent) delete (result as any).confirmedEvent;
+    return result;
   }
 
   async processTimeout(commandId: string, now: Date = new Date()): Promise<CommandProcessResult | null> {
@@ -219,3 +249,6 @@ export class ControllerService {
     return junction;
   }
 }
+
+
+

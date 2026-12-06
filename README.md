@@ -181,3 +181,7 @@ See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for cov
 ## License
 No license file is currently included. Add a license before external distribution if required.
 
+
+## Controller integration note
+- Scheduler/operator signal transitions are wired to controller command dispatch in production app wiring. Actual signal state is confirmed only by valid controller ACK.
+- Simulated adapter returns SENT (no auto-ACK); post ACKs to /api/controller/ack for simulated progression. See docs/CONTROLLER-INTEGRATION-REVIEW.md.

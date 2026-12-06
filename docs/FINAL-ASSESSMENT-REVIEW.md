@@ -109,3 +109,9 @@ Notes: Demo was API-level with SSE connection proof; no GUI interaction/screensh
 **READY WITH DOCUMENTED LIMITATIONS**
 
 Rationale: core safety/domain/telemetry/scheduler/controller/operator/SSE/dashboard requirements are implemented with automated evidence and passing builds/tests. Limitations remain (no auth, no Playwright E2E, no formal perf benchmark, SSE in-memory durability limits, partial end-to-end controller-command wiring on all scheduler paths, no GUI screenshots captured in this environment). No production PLC/safety certification claimed.
+
+## Update: Controller Command Integration Fix
+- Fixed: scheduler and manual GREEN paths now dispatch controller commands via ControllerService in production wiring; actual state confirmed only on valid ACK.
+- Added: SignalTransitionWorker dispatches next timed-phase command after ACK-confirmed deadline (fail-safe guards).
+- Added: integration tests for scheduler->controller dispatch/ACK/NACK/emergency progression.
+- Remaining limitation: simulated adapter requires external ACK posts (/api/controller/ack) for progression; no auto-ACK and no physical PLC reconciliation on restart (safe by design).

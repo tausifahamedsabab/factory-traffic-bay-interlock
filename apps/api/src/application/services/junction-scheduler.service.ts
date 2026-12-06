@@ -18,6 +18,8 @@ import { AuditLogRepository } from '../../infrastructure/repositories/audit-log.
 import { JunctionRepository } from '../../infrastructure/repositories/junction.repository.js';
 import { SchedulerRepository } from '../../infrastructure/repositories/scheduler.repository.js';
 import { JunctionLock } from './junction-lock.js';
+import type { ControllerService } from './controller.service.js';
+import type { SignalPhase } from '../../domain/types/signal.types.js';
 
 export interface SchedulerTrigger {
   junctionId: string;
@@ -50,18 +52,23 @@ export class JunctionSchedulerService {
     private readonly auditLogRepository: AuditLogRepository,
     private readonly lock: JunctionLock,
     private readonly config: SchedulerConfig = DEFAULT_SCHEDULER_CONFIG,
+    private controllerService?: ControllerService,
   ) {}
 
+  setControllerService(controllerService: ControllerService): void {
+    this.controllerService = controllerService;
+  }
+
   async handleTelemetryAccepted(trigger: SchedulerTrigger, now: Date = new Date()): Promise<SchedulingOutcome> {
-    return this.lock.runExclusive(trigger.junctionId, () => {
+    return this.lock.runExclusive(trigger.junctionId, async () => {
       const junction = this.requireJunction(trigger.junctionId);
       const state = this.schedulerRepository.ensureState(junction.id, now.toISOString());
 
       if (trigger.reason === 'EMERGENCY_ARRIVED' && trigger.direction) {
-        return this.handleEmergencyArrival(junction, state, trigger, now);
+        return await this.handleEmergencyArrival(junction, state, trigger, now);
       }
 
-      return this.scheduleIfNeeded(junction, trigger, now);
+      return await this.scheduleIfNeeded(junction, trigger, now);
     });
   }
 
@@ -70,7 +77,7 @@ export class JunctionSchedulerService {
    * Works with the existing stepwise state machine (stable timed phases with deadlines).
    */
   async advanceAndReschedule(junctionId: string, now: Date = new Date()): Promise<SchedulingOutcome> {
-    return this.lock.runExclusive(junctionId, () => {
+    return this.lock.runExclusive(junctionId, async () => {
       const junction = this.requireJunction(junctionId);
       const state = this.schedulerRepository.ensureState(junction.id, now.toISOString());
 
@@ -97,26 +104,38 @@ export class JunctionSchedulerService {
 
       if (junction.actualState === 'YELLOW') {
         const transition = requestSignalPhaseChange(junction, 'ALL_RED', now);
-        const updated = this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_ADVANCED', {
+        const updated = await this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_ADVANCED', {
           reason: 'DEADLINE_REACHED',
           requestedDirection: state.requestedDirection,
-        });
+        }, state.requestedDirection);
 
         return {
           junctionId,
           decision: null,
           transition,
           state: this.stateSnapshot(state),
-          message: `Transition advanced to ${updated.actualState}.`,
+          message: this.controllerService
+            ? `ALL_RED command dispatched for junction ${junctionId}; awaiting controller ACK.`
+            : `Transition advanced to ${updated.actualState}.`,
         };
       }
 
-      // ALL_RED deadline reached -> grant GREEN to requested direction.
+      // ALL_RED deadline reached -> request GREEN for requested direction.
       const transition = requestSignalPhaseChange(junction, 'GREEN', now);
-      const updated = this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_COMPLETED', {
+      const updated = await this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_COMPLETED', {
         reason: 'DEADLINE_REACHED',
         requestedDirection: state.requestedDirection,
-      });
+      }, state.requestedDirection);
+
+      if (this.controllerService) {
+        return {
+          junctionId,
+          decision: null,
+          transition,
+          state: this.stateSnapshot(state),
+          message: `GREEN command dispatched for direction ${state.requestedDirection ?? 'NONE'}; awaiting controller ACK.`,
+        };
+      }
 
       const requestedDirection = state.requestedDirection;
       const emergencyStillPresent = requestedDirection ? this.hasEmergencyInDirection(junctionId, requestedDirection) : false;
@@ -142,7 +161,7 @@ export class JunctionSchedulerService {
       });
 
       // After completion, run normal scheduling (may keep or retarget later).
-      return this.scheduleIfNeeded(updated, { junctionId, reason: 'TRANSITION_COMPLETED' }, now);
+      return await this.scheduleIfNeeded(updated, { junctionId, reason: 'TRANSITION_COMPLETED' }, now);
     });
   }
 
@@ -150,12 +169,40 @@ export class JunctionSchedulerService {
     return selectDirection(this.buildCandidates(junctionId), now, this.config);
   }
 
-  private handleEmergencyArrival(
+  async onControllerPhaseConfirmed(junctionId: string, phase: SignalPhase, direction: VehicleDirection | null, now: Date = new Date()): Promise<void> {
+    await this.lock.runExclusive(junctionId, () => {
+      const state = this.schedulerRepository.ensureState(junctionId, now.toISOString());
+      if (phase === 'GREEN') {
+        const requestedDirection = direction ?? state.requestedDirection;
+        const emergencyStillPresent = requestedDirection ? this.hasEmergencyInDirection(junctionId, requestedDirection) : false;
+        const emergencyMode = state.emergencyMode && emergencyStillPresent && state.emergencyDirection === requestedDirection;
+        this.schedulerRepository.saveState({
+          junctionId,
+          activeDirection: requestedDirection,
+          requestedDirection,
+          emergencyMode,
+          emergencyDirection: emergencyMode ? requestedDirection : null,
+          lastDecisionAt: state.lastDecisionAt,
+          lastDecisionReason: state.lastDecisionReason,
+          updatedAt: now.toISOString(),
+        });
+        this.auditLogRepository.create({
+          junctionId,
+          eventType: 'SCHEDULER_GREEN_GRANTED',
+          description: `GREEN confirmed by controller for direction ${requestedDirection ?? 'NONE'} on junction ${junctionId}.`,
+          metadata: { direction: requestedDirection, emergencyMode, emergencyDirection: emergencyMode ? requestedDirection : null, source: 'controller_ack' },
+          createdAt: now.toISOString(),
+        });
+      }
+    });
+  }
+
+  private async handleEmergencyArrival(
     junction: Junction,
     state: ReturnType<SchedulerRepository['ensureState']>,
     trigger: SchedulerTrigger,
     now: Date,
-  ): SchedulingOutcome {
+   ): Promise<SchedulingOutcome> {
     const direction = trigger.direction;
     if (!direction) {
       throw new DomainError('INVALID_JUNCTION_STATE', 'Emergency trigger missing direction.', { trigger });
@@ -215,6 +262,13 @@ export class JunctionSchedulerService {
         state: { activeDirection: direction, requestedDirection: direction, emergencyMode: true, emergencyDirection: direction },
         message: 'Emergency direction already has GREEN; no transition needed.',
       };
+    }
+
+    // If a command/transition is already in progress, retarget safely without dispatching duplicate command.
+    if (junction.actualState !== junction.desiredState) {
+      this.schedulerRepository.saveState({ junctionId: junction.id, activeDirection: state.activeDirection, requestedDirection: direction, emergencyMode: true, emergencyDirection: direction, lastDecisionAt: now.toISOString(), lastDecisionReason: 'EMERGENCY_PREEMPTION', updatedAt: now.toISOString() });
+      this.auditLogRepository.create({ junctionId: junction.id, eventType: 'EMERGENCY_PREEMPTION_REQUESTED', description: `Emergency preemption recorded for junction ${junction.id} direction ${direction}; command/transition already in progress.`, metadata: { eventId: trigger.eventId ?? null, vehicleId: trigger.vehicleId ?? null, direction, duplicate: true, actualState: junction.actualState, desiredState: junction.desiredState }, createdAt: now.toISOString() });
+      return { junctionId: junction.id, decision: this.evaluate(junction.id, now), transition: null, state: { activeDirection: state.activeDirection, requestedDirection: direction, emergencyMode: true, emergencyDirection: direction }, message: 'Emergency preemption recorded; active controller command/transition already in progress.' };
     }
 
     // If a transition is already in progress toward same emergency direction, do not duplicate.
@@ -283,7 +337,7 @@ export class JunctionSchedulerService {
     // Stable GREEN serving different direction (or none): must go GREEN -> YELLOW first.
     if (junction.actualState === 'GREEN' && junction.desiredState === 'GREEN') {
       const transition = requestSignalPhaseChange(junction, 'YELLOW', now);
-      this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_REQUESTED', {
+      await this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_REQUESTED', {
         reason: 'EMERGENCY_PREEMPTION',
         requestedDirection: direction,
       });
@@ -305,7 +359,7 @@ export class JunctionSchedulerService {
     };
   }
 
-  private scheduleIfNeeded(junction: Junction, trigger: SchedulerTrigger, now: Date): SchedulingOutcome {
+  private async scheduleIfNeeded(junction: Junction, trigger: SchedulerTrigger, now: Date ): Promise<SchedulingOutcome> {
     const state = this.schedulerRepository.ensureState(junction.id, now.toISOString());
 
     // Fail-safe: do not perform normal scheduling when controller state is unknown/unsafe.
@@ -319,8 +373,8 @@ export class JunctionSchedulerService {
       };
     }
 
-    // Timed phase in progress (stable YELLOW/ALL_RED waiting for deadline) - do not duplicate.
-    if (junction.actualState === 'YELLOW' || junction.actualState === 'ALL_RED') {
+    // Command/transition in progress - do not duplicate.
+    if (junction.actualState !== junction.desiredState || junction.actualState === 'YELLOW' || junction.actualState === 'ALL_RED') {
       return {
         junctionId: junction.id,
         decision: null,
@@ -376,7 +430,7 @@ export class JunctionSchedulerService {
     // Stable GREEN but need different direction -> safe transition GREEN->YELLOW.
     if (junction.actualState === 'GREEN' && junction.desiredState === 'GREEN') {
       const transition = requestSignalPhaseChange(junction, 'YELLOW', now);
-      this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_REQUESTED', {
+      await this.applyTransition(junction, transition, now, 'SIGNAL_TRANSITION_REQUESTED', {
         reason: decision.reason,
         requestedDirection: decision.selectedDirection,
         trigger: trigger.reason,
@@ -420,13 +474,42 @@ export class JunctionSchedulerService {
     };
   }
 
-  private applyTransition(
+  private async applyTransition(
     junction: Junction,
     transition: JunctionTransitionResult,
     now: Date,
     eventType: string,
     metadata: Record<string, unknown>,
-  ): Junction {
+    requestedDirection: VehicleDirection | null = null,
+  ): Promise<Junction> {
+    if (this.controllerService) {
+      // Controller-integrated mode: dispatch command; actual state confirmed only on ACK.
+      this.auditLogRepository.create({
+        junctionId: junction.id,
+        eventType,
+        description: `Signal transition requested for junction ${junction.id}: desired ${transition.actualState} (actual ${junction.actualState} pending controller ACK).`,
+        metadata: {
+          ...metadata,
+          previousActualState: junction.actualState,
+          previousDesiredState: junction.desiredState,
+          nextActualState: junction.actualState,
+          nextDesiredState: transition.actualState,
+          requestedPhase: transition.actualState,
+          requestedDirection,
+          controllerDispatch: true,
+          completed: false,
+        },
+        createdAt: now.toISOString(),
+      });
+      await this.controllerService.issuePhaseCommandUnlocked({
+        junctionId: junction.id,
+        requestedPhase: transition.actualState,
+        requestedDirection,
+        reason: String(metadata.reason ?? eventType),
+      }, now);
+      return this.junctionRepository.findById(junction.id) ?? junction;
+    }
+
     const updated = this.junctionRepository.updateState(junction.id, {
       desiredState: transition.desiredState,
       actualState: transition.actualState,

@@ -1,4 +1,4 @@
-import { DomainError } from '../../domain/errors/domain-error.js';
+﻿import { DomainError } from '../../domain/errors/domain-error.js';
 import type { VehicleDirection } from '../../domain/types/vehicle.types.js';
 import type { Junction } from '../../domain/types/junction.types.js';
 import { JunctionRepository } from '../../infrastructure/repositories/junction.repository.js';
@@ -9,6 +9,7 @@ import { SchedulerRepository } from '../../infrastructure/repositories/scheduler
 import { JunctionLock } from './junction-lock.js';
 import { requestSignalPhaseChange } from '../../domain/state-machine/junction-transition.js';
 import type { RealtimeEventBus } from '../../realtime/event-bus.js';
+import type { ControllerService } from './controller.service.js';
 
 export interface ManualGreenRequestInput {
   junctionId: string;
@@ -50,6 +51,7 @@ export class OperatorControlService {
     private readonly lock: JunctionLock,
     private readonly config: { minManualSeconds?: number; maxManualSeconds?: number } = {},
     private readonly eventBus?: RealtimeEventBus,
+    private readonly controllerService?: ControllerService,
   ) {}
 
   getJunction(junctionId: string): Junction {
@@ -59,7 +61,7 @@ export class OperatorControlService {
   }
 
   async requestManualGreen(input: ManualGreenRequestInput, now: Date = new Date()): Promise<OperatorCommandResult> {
-    return this.lock.runExclusive(input.junctionId, () => {
+    return this.lock.runExclusive(input.junctionId, async () => {
       const min = this.config.minManualSeconds ?? MIN_MANUAL_SECONDS;
       const max = this.config.maxManualSeconds ?? MAX_MANUAL_SECONDS;
       if (input.durationSeconds < min || input.durationSeconds > max) {
@@ -122,14 +124,33 @@ export class OperatorControlService {
       // Start safe transition if needed.
       if (junction.actualState === 'GREEN' && junction.desiredState === 'GREEN') {
         const transition = requestSignalPhaseChange(junction, 'YELLOW', now);
-        this.junctionRepository.updateState(input.junctionId, {
-          desiredState: transition.desiredState,
-          actualState: transition.actualState, // phase transition requested in state machine (controller confirmation handled by controller layer)
-          controllerStatus: junction.controllerStatus,
-          transitionStartedAt: transition.transitionStartedAt,
-          transitionDeadlineAt: transition.transitionDeadlineAt,
-          updatedAt: nowIso,
-        });
+        if (this.controllerService) {
+          // Persist desired only; actual confirmed on ACK.
+          this.junctionRepository.updateState(input.junctionId, {
+            desiredState: transition.actualState,
+            actualState: junction.actualState,
+            controllerStatus: junction.controllerStatus,
+            transitionStartedAt: transition.transitionStartedAt,
+            transitionDeadlineAt: transition.transitionDeadlineAt,
+            updatedAt: nowIso,
+          });
+          await this.controllerService.issuePhaseCommandUnlocked({
+            junctionId: input.junctionId,
+            requestedPhase: transition.actualState,
+            requestedDirection: input.direction,
+            reason: 'MANUAL_GREEN_REQUEST',
+          }, now);
+        } else {
+          // Legacy direct-apply mode (no controller service wired).
+          this.junctionRepository.updateState(input.junctionId, {
+            desiredState: transition.desiredState,
+            actualState: transition.actualState,
+            controllerStatus: junction.controllerStatus,
+            transitionStartedAt: transition.transitionStartedAt,
+            transitionDeadlineAt: transition.transitionDeadlineAt,
+            updatedAt: nowIso,
+          });
+        }
       }
 
       const result: OperatorCommandResult = {
@@ -304,3 +325,8 @@ export class OperatorControlService {
     }
   }
 }
+
+
+
+
+

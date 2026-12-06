@@ -1,4 +1,4 @@
-import cors from 'cors';
+﻿import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
@@ -22,6 +22,7 @@ import { SimulatedControllerAdapter } from './infrastructure/controller/controll
 import { OperatorRepository } from './infrastructure/repositories/operator.repository.js';
 import { OperatorControlService } from './application/services/operator-control.service.js';
 import { ManualExpiryWorker } from './application/services/manual-expiry-worker.js';
+import { SignalTransitionWorker } from './application/services/signal-transition-worker.js';
 
 export interface CreateAppOptions {
   db?: SqliteDatabase;
@@ -31,6 +32,8 @@ export interface CreateAppOptions {
   eventBus?: RealtimeEventBus;
   startManualExpiryWorker?: boolean;
   manualExpiryPollMs?: number;
+  startSignalTransitionWorker?: boolean;
+  signalTransitionPollMs?: number;
 }
 
 export interface CreateAppResult {
@@ -42,6 +45,7 @@ export interface CreateAppResult {
   eventBus: RealtimeEventBus;
   operatorControlService: OperatorControlService;
   manualExpiryWorker: ManualExpiryWorker;
+  signalTransitionWorker: SignalTransitionWorker;
 }
 
 export function createApp(options: CreateAppOptions = {}): CreateAppResult {
@@ -57,17 +61,36 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const lock = new JunctionLock();
   const adapter = new SimulatedControllerAdapter();
 
+  const schedulerService =
+    options.schedulerService ??
+    new JunctionSchedulerService(junctionRepository, schedulerRepository, auditLogRepository, lock);
+
   const controllerService =
     options.controllerService ??
-    new ControllerService(junctionRepository, controllerCommandRepository, auditLogRepository, adapter, lock);
+    new ControllerService(junctionRepository, controllerCommandRepository, auditLogRepository, adapter, lock, undefined, {
+      onAckConfirmed: async ({ junctionId, phase, direction, at }) => {
+        // Update scheduler state on GREEN confirmation, then advance timed phases when due.
+        await schedulerService.onControllerPhaseConfirmed(junctionId, phase, direction, at);
+        // If a timed phase was confirmed, schedule/attempt next step when deadline passes is handled by worker;
+        // also attempt immediate advance in case deadline is already due (deterministic tests).
+        if (phase === 'YELLOW' || phase === 'ALL_RED') {
+          // no-op here; transition worker will dispatch next command when deadline reached.
+        }
+        if (phase === 'GREEN') {
+          // After GREEN confirmed, run scheduling to handle queued demand.
+          await schedulerService.handleTelemetryAccepted({ junctionId, reason: 'TRANSITION_COMPLETED' }, at);
+        }
+      },
+    });
+
+  // Wire controller dispatch into scheduler for production integration.
+  if (!options.schedulerService) {
+    schedulerService.setControllerService(controllerService);
+  }
 
   const telemetryService =
     options.telemetryService ??
     new TelemetryService(telemetryRepository, junctionRepository, auditLogRepository, eventBus);
-
-  const schedulerService =
-    options.schedulerService ??
-    new JunctionSchedulerService(junctionRepository, schedulerRepository, auditLogRepository, lock);
 
   const operatorControlService = new OperatorControlService(
     junctionRepository,
@@ -78,6 +101,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     lock,
     {},
     eventBus,
+    controllerService,
   );
 
   const manualExpiryWorker = new ManualExpiryWorker(operatorControlService, {
@@ -86,6 +110,14 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   });
   if (options.startManualExpiryWorker) {
     manualExpiryWorker.start();
+  }
+
+  const signalTransitionWorker = new SignalTransitionWorker(junctionRepository, schedulerService, {
+    intervalMs: options.signalTransitionPollMs ?? 1000,
+    logger: console,
+  });
+  if (options.startSignalTransitionWorker) {
+    signalTransitionWorker.start();
   }
 
   const app = express();
@@ -141,7 +173,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
-  return { app, db, telemetryService, schedulerService, controllerService, eventBus, operatorControlService, manualExpiryWorker };
+  return { app, db, telemetryService, schedulerService, controllerService, eventBus, operatorControlService, manualExpiryWorker, signalTransitionWorker };
 }
 
 const defaultApp = createApp();
@@ -153,3 +185,6 @@ export const controllerService = defaultApp.controllerService;
 export const eventBus = defaultApp.eventBus;
 export const operatorControlService = defaultApp.operatorControlService;
 export const manualExpiryWorker = defaultApp.manualExpiryWorker;
+export const signalTransitionWorker = defaultApp.signalTransitionWorker;
+
+
