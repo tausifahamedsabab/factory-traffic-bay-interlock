@@ -68,6 +68,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const controllerService =
     options.controllerService ??
     new ControllerService(junctionRepository, controllerCommandRepository, auditLogRepository, adapter, lock, undefined, {
+      eventBus,
       onAckConfirmed: async ({ junctionId, phase, direction, at }) => {
         // Update scheduler state on GREEN confirmation, then advance timed phases when due.
         await schedulerService.onControllerPhaseConfirmed(junctionId, phase, direction, at);
@@ -141,7 +142,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   app.use('/api', createSseRouter(eventBus));
   app.use('/api', createTelemetryRouter(telemetryService, schedulerService, eventBus));
   app.use('/api', createJunctionsRouter({ telemetryService, junctionRepository, auditLogRepository, operatorControlService, eventBus }));
-  app.use('/api', createControllerRouter(controllerService, junctionRepository, eventBus));
+  app.use('/api', createControllerRouter(controllerService, junctionRepository));
 
   app.use((_req, res) => {
     res.status(404).json({

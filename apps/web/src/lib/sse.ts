@@ -14,6 +14,41 @@ export interface SseEnvelope<T = Record<string, unknown>> {
 type Listener = (event: SseEnvelope) => void;
 type StatusListener = (status: SseConnectionStatus) => void;
 
+export interface RealtimeSseClientOptions {
+  /** Injectable for deterministic tests; defaults to the browser EventSource. */
+  eventSourceFactory?: (url: string) => EventSource;
+  /** Injectable timer hooks; defaults to globalThis timers. */
+  setTimeoutFn?: (handler: () => void, timeoutMs: number) => number;
+  clearTimeoutFn?: (handle: number) => void;
+}
+
+const EVENT_SOURCE_CLOSED = 2;
+const MAX_SEEN_EVENT_IDS = 200;
+const NAMED_EVENTS = [
+  'system.connected',
+  'system.resync_required',
+  'junction.created',
+  'junction.updated',
+  'signal.transition.started',
+  'signal.transition.completed',
+  'signal.state.changed',
+  'queue.updated',
+  'telemetry.received',
+  'scheduler.decision',
+  'emergency.activated',
+  'emergency.cleared',
+  'operator.manual_requested',
+  'operator.automatic_requested',
+  'operator.manual_expired',
+  'controller.command.pending',
+  'controller.acknowledged',
+  'controller.rejected',
+  'controller.offline',
+  'controller.degraded',
+  'controller.timed_out',
+  'system.recovery.completed',
+];
+
 export class RealtimeSseClient {
   private source: EventSource | null = null;
   private listeners = new Set<Listener>();
@@ -24,13 +59,21 @@ export class RealtimeSseClient {
   private reconnectDelayMs = 1000;
   private lastEventId: string | null = null;
   private junctionId?: string;
-  private readonly path: string;
+  private readonly eventSourceFactory: (url: string) => EventSource;
+  private readonly setTimeoutFn: (handler: () => void, timeoutMs: number) => number;
+  private readonly clearTimeoutFn: (handle: number) => void;
+  private readonly seenEventIds = new Set<string>();
+  private readonly seenEventOrder: string[] = [];
 
-  constructor(path = '/events/stream') {
-    this.path = path;
+  constructor(options: RealtimeSseClientOptions = {}) {
+    this.eventSourceFactory = options.eventSourceFactory ?? ((url) => new EventSource(url));
+    this.setTimeoutFn = options.setTimeoutFn ?? ((handler, timeoutMs) => globalThis.setTimeout(handler, timeoutMs) as unknown as number);
+    this.clearTimeoutFn = options.clearTimeoutFn ?? ((handle) => globalThis.clearTimeout(handle));
   }
 
   connect(junctionId?: string) {
+    // Idempotent: React StrictMode or repeated UI actions must not open duplicate streams.
+    if (!this.manuallyClosed && this.source && this.junctionId === junctionId) return;
     this.junctionId = junctionId;
     this.manuallyClosed = false;
     this.open();
@@ -38,17 +81,20 @@ export class RealtimeSseClient {
 
   private open() {
     this.cleanupSource();
-    if (this.reconnectTimer) {
-      window.clearTimeout(this.reconnectTimer);
+    if (this.reconnectTimer !== null) {
+      this.clearTimeoutFn(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+
     const qs = new URLSearchParams();
     if (this.junctionId) qs.set('junction_id', this.junctionId);
-    if (this.lastEventId) qs.set('last_event_id_hint', this.lastEventId); // informational; browser sends Last-Event-ID automatically on native reconnect
-    const url = `${API_BASE_URL}${this.path}${qs.toString() ? `?${qs.toString()}` : ''}`;
+    // Native EventSource reconnects send Last-Event-ID automatically; this hint covers
+    // deliberate close/re-open cycles where the browser starts a brand-new connection.
+    if (this.lastEventId) qs.set('last_event_id_hint', this.lastEventId);
+    const url = `${API_BASE_URL}/events/stream${qs.toString() ? `?${qs.toString()}` : ''}`;
 
-    this.setStatus(this.status === 'DISCONNECTED' ? 'RECONNECTING' : 'RECONNECTING');
-    const source = new EventSource(url);
+    this.setStatus('RECONNECTING');
+    const source = this.eventSourceFactory(url);
     this.source = source;
 
     source.onopen = () => {
@@ -59,8 +105,8 @@ export class RealtimeSseClient {
     source.onerror = () => {
       if (this.manuallyClosed) return;
       this.setStatus('RECONNECTING');
-      // Browser auto-reconnects; we also enforce a fallback reconnect if closed.
-      if (source.readyState === EventSource.CLOSED) {
+      // Native EventSource auto-reconnects unless it has fully closed; enforce a fallback.
+      if (source.readyState === EVENT_SOURCE_CLOSED) {
         this.scheduleReconnect();
       }
     };
@@ -68,43 +114,34 @@ export class RealtimeSseClient {
     const handler = (evt: MessageEvent) => {
       try {
         const data = JSON.parse(evt.data) as SseEnvelope;
-        if (evt.lastEventId) this.lastEventId = evt.lastEventId;
-        if (data?.event_id) this.lastEventId = data.event_id;
-        for (const l of this.listeners) l(data);
+        const eventId = data?.event_id || evt.lastEventId;
+        if (eventId) {
+          if (this.seenEventIds.has(eventId)) return;
+          this.rememberEvent(eventId);
+          this.lastEventId = eventId;
+        }
+        for (const listener of this.listeners) listener(data);
       } catch {
-        // ignore malformed event
+        // Ignore malformed frames; the next snapshot/resync will recover state.
       }
     };
 
-    // Listen to known named events; EventSource only dispatches named listeners for named events.
-    [
-      'system.connected',
-      'system.resync_required',
-      'junction.created',
-      'junction.updated',
-      'signal.transition.started',
-      'signal.transition.completed',
-      'signal.state.changed',
-      'queue.updated',
-      'telemetry.received',
-      'scheduler.decision',
-      'emergency.activated',
-      'emergency.cleared',
-      'operator.manual_requested',
-      'operator.automatic_requested',
-      'operator.manual_expired',
-      'controller.command.pending',
-      'controller.acknowledged',
-      'controller.rejected',
-      'controller.offline',
-      'controller.degraded',
-      'system.recovery.completed',
-    ].forEach((name) => source.addEventListener(name, handler as EventListener));
+    for (const name of NAMED_EVENTS) source.addEventListener(name, handler as EventListener);
+    source.onmessage = (evt) => handler(evt);
+  }
+
+  private rememberEvent(eventId: string) {
+    this.seenEventIds.add(eventId);
+    this.seenEventOrder.push(eventId);
+    if (this.seenEventOrder.length > MAX_SEEN_EVENT_IDS) {
+      const oldest = this.seenEventOrder.shift();
+      if (oldest) this.seenEventIds.delete(oldest);
+    }
   }
 
   private scheduleReconnect() {
-    if (this.manuallyClosed || this.reconnectTimer) return;
-    this.reconnectTimer = window.setTimeout(() => {
+    if (this.manuallyClosed || this.reconnectTimer !== null) return;
+    this.reconnectTimer = this.setTimeoutFn(() => {
       this.reconnectTimer = null;
       if (!this.manuallyClosed) this.open();
     }, this.reconnectDelayMs);
@@ -115,6 +152,7 @@ export class RealtimeSseClient {
     if (this.source) {
       this.source.onopen = null;
       this.source.onerror = null;
+      this.source.onmessage = null;
       this.source.close();
       this.source = null;
     }
@@ -122,8 +160,8 @@ export class RealtimeSseClient {
 
   disconnect() {
     this.manuallyClosed = true;
-    if (this.reconnectTimer) {
-      window.clearTimeout(this.reconnectTimer);
+    if (this.reconnectTimer !== null) {
+      this.clearTimeoutFn(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     this.cleanupSource();
@@ -145,8 +183,9 @@ export class RealtimeSseClient {
   getLastEventId() { return this.lastEventId; }
 
   private setStatus(status: SseConnectionStatus) {
+    if (this.status === status) return;
     this.status = status;
-    for (const l of this.statusListeners) l(status);
+    for (const listener of this.statusListeners) listener(status);
   }
 }
 

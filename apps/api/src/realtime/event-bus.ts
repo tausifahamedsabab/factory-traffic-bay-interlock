@@ -22,6 +22,7 @@ export type RealtimeEventType =
   | 'controller.rejected'
   | 'controller.offline'
   | 'controller.degraded'
+  | 'controller.timed_out'
   | 'system.recovery.completed';
 
 export interface RealtimeEvent<T = Record<string, unknown>> {

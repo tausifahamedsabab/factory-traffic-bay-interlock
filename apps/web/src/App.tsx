@@ -19,6 +19,12 @@ import {
 } from 'lucide-react';
 import './App.css';
 import { api, ApiError } from './lib/api';
+import {
+  CREATE_JUNCTION_HINT,
+  POLL_FALLBACK_INTERVAL_MS,
+  manualControlBlockReason,
+  shouldResyncForEvent,
+} from './lib/dashboard';
 import { realtimeClient, type SseConnectionStatus } from './lib/sse';
 import type {
   AuditLog,
@@ -58,9 +64,9 @@ function fmtTime(value: string | null | undefined) {
 }
 function badgeTone(status: string) {
   const s = status.toUpperCase();
-  if (['ONLINE', 'OK', 'ACCEPTED', 'GREEN', 'AUTO'].includes(s)) return 'tone-ok';
-  if (['DEGRADED', 'YELLOW', 'MANUAL', 'UNKNOWN', 'PENDING'].includes(s)) return 'tone-warn';
-  if (['OFFLINE', 'ALL_RED', 'RED', 'ERROR', 'FAILED', 'NACKED', 'TIMED_OUT'].includes(s)) return 'tone-danger';
+  if (['ONLINE', 'OK', 'ACCEPTED', 'ACKED', 'GREEN', 'AUTO', 'CONNECTED'].includes(s)) return 'tone-ok';
+  if (['DEGRADED', 'YELLOW', 'MANUAL', 'UNKNOWN', 'PENDING', 'RECONNECTING'].includes(s)) return 'tone-warn';
+  if (['OFFLINE', 'ALL_RED', 'RED', 'ERROR', 'FAILED', 'NACKED', 'TIMED_OUT', 'DISCONNECTED'].includes(s)) return 'tone-danger';
   return 'tone-neutral';
 }
 function phaseColor(phase: SignalPhase | 'RED') {
@@ -199,9 +205,23 @@ export default function App() {
 
   const selected = useMemo(() => junctions.find((j) => j.id === selectedId) ?? null, [junctions, selectedId]);
   const selectedIdRef = useRef(selectedId);
+  const pageRef = useRef(page);
+  const loadJunctionsRef = useRef<((signal?: AbortSignal) => Promise<void>) | null>(null);
+  const loadDetailRef = useRef<((id: string, signal?: AbortSignal) => Promise<void>) | null>(null);
+  const auditRefreshRef = useRef<(() => Promise<void>) | null>(null);
+  const junctionsInFlightRef = useRef(false);
+  const junctionsQueuedRef = useRef(false);
+  const detailInFlightRef = useRef(false);
+  const detailQueuedRef = useRef(false);
   useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
+  useEffect(() => { pageRef.current = page; }, [page]);
 
   const loadJunctions = useCallback(async (signal?: AbortSignal) => {
+    if (junctionsInFlightRef.current) {
+      junctionsQueuedRef.current = true;
+      return;
+    }
+    junctionsInFlightRef.current = true;
     try {
       if (!signal) setLoadingJunctions((v) => v && junctions.length === 0 ? true : v);
       const data = await fetchJunctions(signal);
@@ -217,15 +237,25 @@ export default function App() {
       setGlobalError(getErrorMessage(err));
     } finally {
       if (!signal?.aborted) setLoadingJunctions(false);
+      junctionsInFlightRef.current = false;
+      if (junctionsQueuedRef.current) {
+        junctionsQueuedRef.current = false;
+        void loadJunctionsRef.current?.();
+      }
     }
   }, [junctions.length]);
 
   const loadDetail = useCallback(async (id: string, signal?: AbortSignal) => {
     if (!id) { setDetail(null); setController(null); return; }
+    if (detailInFlightRef.current) {
+      detailQueuedRef.current = true;
+      return;
+    }
+    detailInFlightRef.current = true;
     try {
       setLoadingDetail(true);
       const [d, c] = await Promise.all([fetchJunctionDetail(id, signal), fetchControllerStatus(id, signal).catch(() => null)]);
-      if (signal?.aborted) return;
+      if (signal?.aborted || id !== selectedIdRef.current) return;
       setDetail(d);
       setController(c);
       setDetailError(null);
@@ -234,55 +264,92 @@ export default function App() {
       if (c?.pendingCommands?.[0]?.id) setAckCommandId((prev) => prev || c.pendingCommands[0].id);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (id !== selectedIdRef.current) return;
       setDetailError(getErrorMessage(err));
       setConnection('degraded');
     } finally {
       if (!signal?.aborted) setLoadingDetail(false);
+      detailInFlightRef.current = false;
+      if (detailQueuedRef.current) {
+        detailQueuedRef.current = false;
+        const nextId = selectedIdRef.current;
+        if (nextId) void loadDetailRef.current?.(nextId);
+      }
     }
   }, []);
 
-  const loadJunctionsRef = useRef(loadJunctions);
-  const loadDetailRef = useRef(loadDetail);
   useEffect(() => { loadJunctionsRef.current = loadJunctions; loadDetailRef.current = loadDetail; }, [loadJunctions, loadDetail]);
 
   useEffect(() => { void loadJunctions(); }, []); // initial
   useEffect(() => { const t = window.setInterval(() => setClock(new Date()), 1000); return () => window.clearInterval(t); }, []);
   useEffect(() => { const ctrl = new AbortController(); void loadDetail(selectedId, ctrl.signal); return () => ctrl.abort(); }, [selectedId, loadDetail]);
 
+  // Polling is a fallback only; SSE drives live updates when connected.
   useEffect(() => {
+    if (sseStatus === 'CONNECTED' && connection === 'connected') return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
       if (cancelled) return;
-      await loadJunctions();
-      if (selectedId) await loadDetail(selectedId);
-      if (!cancelled) timer = window.setTimeout(tick, 30000); // low-frequency fallback; SSE drives live updates
+      await loadJunctionsRef.current?.();
+      const sid = selectedIdRef.current;
+      if (sid) await loadDetailRef.current?.(sid);
+      if (!cancelled) timer = window.setTimeout(tick, POLL_FALLBACK_INTERVAL_MS);
     };
-    timer = window.setTimeout(tick, 30000);
+    timer = window.setTimeout(tick, POLL_FALLBACK_INTERVAL_MS);
     return () => { cancelled = true; if (timer) window.clearTimeout(timer); };
-  }, [loadJunctions, loadDetail, selectedId]);
+  }, [sseStatus, connection]);
 
   useEffect(() => {
+    let resyncTimer: number | undefined;
+    let resyncDetail = false;
+
+    const runResync = async () => {
+      resyncTimer = undefined;
+      const refreshDetail = resyncDetail;
+      resyncDetail = false;
+      await loadJunctionsRef.current?.();
+      const sid = selectedIdRef.current;
+      if (sid && refreshDetail) await loadDetailRef.current?.(sid);
+      if (sid && pageRef.current === 'audit') await auditRefreshRef.current?.();
+    };
+
+    const scheduleResync = (immediate: boolean) => {
+      if (resyncTimer !== undefined) {
+        window.clearTimeout(resyncTimer);
+        resyncTimer = undefined;
+      }
+      if (immediate) {
+        void runResync();
+      } else {
+        resyncTimer = window.setTimeout(() => { void runResync(); }, 250);
+      }
+    };
+
     const offStatus = realtimeClient.onStatus(setSseStatus);
     const offEvent = realtimeClient.onEvent((evt) => {
       setLastEventAt(evt.timestamp || new Date().toISOString());
-      const sid = selectedIdRef.current;
       if (evt.event_type === 'system.resync_required') {
-        void loadJunctionsRef.current();
-        if (sid) void loadDetailRef.current(sid);
+        resyncDetail = true;
+        scheduleResync(true);
         return;
       }
-      if (evt.event_type !== 'system.connected') {
-        void loadJunctionsRef.current();
-        if (sid && (!evt.junction_id || evt.junction_id === sid)) {
-          void loadDetailRef.current(sid);
-        }
+      if (evt.event_type === 'system.connected') {
+        // First connect and every reconnect are resync points.
+        resyncDetail = true;
+        scheduleResync(false);
+        return;
       }
+      if (!shouldResyncForEvent(evt.event_type)) return;
+      const sid = selectedIdRef.current;
+      if (!evt.junction_id || evt.junction_id === sid) resyncDetail = true;
+      scheduleResync(false);
     });
     realtimeClient.connect();
     return () => {
       offEvent();
       offStatus();
+      if (resyncTimer !== undefined) window.clearTimeout(resyncTimer);
       realtimeClient.disconnect();
     };
   }, []);
@@ -336,6 +403,12 @@ export default function App() {
 
   async function submitManualCommand() {
     if (!selectedId) return;
+    const blockReason = manualControlBlockReason(
+      detail?.controllerStatus,
+      !!controller?.pendingCommands?.length || (detail ? detail.desiredState !== detail.actualState : false),
+      true,
+    );
+    if (blockReason) { setManualMsg({ tone: 'err', text: blockReason }); return; }
     if (!operatorId.trim() || !manualReason.trim()) { setManualMsg({ tone: 'err', text: 'Operator ID and reason are required.' }); return; }
     if (manualDuration < 10 || manualDuration > 600) { setManualMsg({ tone: 'err', text: 'Duration must be between 10 and 600 seconds.' }); return; }
     if (!window.confirm(`Submit MANUAL_GREEN_REQUEST for ${selectedId} (${manualDirection})? This sends a real backend command.`)) return;
@@ -352,6 +425,12 @@ export default function App() {
 
   async function submitReturnToAuto() {
     if (!selectedId) return;
+    const blockReason = manualControlBlockReason(
+      detail?.controllerStatus,
+      !!controller?.pendingCommands?.length || (detail ? detail.desiredState !== detail.actualState : false),
+      true,
+    );
+    if (blockReason) { setManualMsg({ tone: 'err', text: blockReason }); return; }
     if (!operatorId.trim() || !manualReason.trim()) { setManualMsg({ tone: 'err', text: 'Operator ID and reason are required.' }); return; }
     if (!window.confirm(`Return ${selectedId} to AUTOMATIC mode? This sends a real backend command.`)) return;
     setManualBusy(true); setManualMsg(null);
@@ -413,10 +492,14 @@ export default function App() {
     finally { setAuditBusy(false); }
   }
 
+  useEffect(() => { auditRefreshRef.current = () => loadAudit(false); });
   useEffect(() => { if (page === 'audit' && selectedId) void loadAudit(true); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [page, selectedId]);
 
   const pendingCommand = controller?.pendingCommands?.[0] ?? null;
+  const lastCommand = controller?.lastCommand ?? null;
+  const displayedCommand = pendingCommand ?? lastCommand;
   const pending = !!pendingCommand || (detail ? detail.desiredState !== detail.actualState : false);
+  const manualBlockReason = manualControlBlockReason(detail?.controllerStatus, pending, !!selectedId);
   const connectionLabel = connection === 'connected' ? 'Connected' : connection === 'degraded' ? 'Degraded' : 'Offline';
   const sseLabel = sseStatus === 'CONNECTED' ? 'CONNECTED' : sseStatus === 'RECONNECTING' ? 'RECONNECTING' : 'DISCONNECTED';
   const sseDot = sseStatus === 'CONNECTED' ? 'dot-ok' : sseStatus === 'RECONNECTING' ? 'dot-warn' : 'dot-danger';
@@ -499,7 +582,12 @@ export default function App() {
                 <button className="btn" onClick={() => void loadJunctions()}><RefreshCw size={14} />Refresh</button>
               </div>
               {loadingJunctions && junctions.length === 0 ? <div className="panel empty">Loading junctions…</div> : null}
-              {!loadingJunctions && junctions.length === 0 ? <div className="panel empty">No junctions found. Create one in Junctions.</div> : null}
+              {!loadingJunctions && junctions.length === 0 ? (
+                <div className="panel empty">
+                  <div>{CREATE_JUNCTION_HINT}</div>
+                  <button className="btn btn-primary" onClick={() => setPage('settings')}><Plus size={14} />Open System Settings</button>
+                </div>
+              ) : null}
               <div className="junction-grid">
                 {junctions.map((j) => (
                   <button key={j.id} className={`panel junction-card ${j.id === selectedId ? 'selected' : ''}`} onClick={() => { setSelectedId(j.id); setPage('junctions'); }}>
@@ -555,17 +643,29 @@ export default function App() {
                       <p className="muted small-note">Note: the backend models junction phase state (GREEN/YELLOW/ALL_RED) plus scheduler direction. Lamps shown per direction reflect the junction phase; use queue/scheduler/audit context for direction intent. Unconfirmed desired state is never shown as actual.</p>
                     </div>
                     <div className="panel">
-                      <div className="panel-head"><h3>Controller status</h3>{pendingCommand ? <StatusBadge value="PENDING" /> : <StatusBadge value={detail.controllerStatus} />}</div>
+                      <div className="panel-head">
+                        <h3>Controller status</h3>
+                        {pendingCommand ? <StatusBadge value="PENDING" /> : lastCommand ? <StatusBadge value={lastCommand.status} /> : <StatusBadge value={detail.controllerStatus} />}
+                      </div>
                       <div className="kv">
                         <div><span className="meta-label">Controller</span><div><StatusBadge value={detail.controllerStatus} /></div></div>
                         <div><span className="meta-label">Pending command</span><div className="mono">{pendingCommand?.id ?? 'None'}</div></div>
-                        <div><span className="meta-label">Requested phase</span><div>{pendingCommand?.requestedPhase ?? '—'}</div></div>
-                        <div><span className="meta-label">Command status</span><div>{pendingCommand?.status ?? '—'}</div></div>
-                        <div><span className="meta-label">Last outcome</span><div>{pendingCommand?.outcome ?? '—'}</div></div>
-                        <div><span className="meta-label">Reason</span><div>{pendingCommand?.reason ?? '—'}</div></div>
+                        <div><span className="meta-label">Latest command</span><div className="mono">{displayedCommand?.id ?? '—'}</div></div>
+                        <div><span className="meta-label">Requested phase</span><div>{displayedCommand?.requestedPhase ?? '—'}</div></div>
+                        <div><span className="meta-label">Command status</span><div>{displayedCommand?.status ?? '—'}</div></div>
+                        <div><span className="meta-label">Last outcome</span><div>{displayedCommand?.outcome ?? '—'}</div></div>
+                        <div><span className="meta-label">Reason</span><div>{displayedCommand?.reason ?? '—'}</div></div>
+                        <div><span className="meta-label">Last command update</span><div className="mono small">{fmtTime(displayedCommand?.timeoutAt ?? displayedCommand?.ackedAt ?? displayedCommand?.updatedAt)}</div></div>
                         <div><span className="meta-label">Transition deadline</span><div className="mono small">{fmtTime(detail.transitionDeadlineAt)}</div></div>
                       </div>
-                      {detail.controllerStatus !== 'ONLINE' && <div className="banner banner-warn"><AlertTriangle size={14} /><span>Controller is {detail.controllerStatus}. Manual/scheduling actions may be blocked by backend safety rules.</span></div>}
+                      {lastCommand?.status === 'TIMED_OUT' ? (
+                        <div className="banner banner-warn">
+                          <AlertTriangle size={14} />
+                          <span>Last command {lastCommand.id} timed out ({lastCommand.reason ?? 'Acknowledgement timeout'}). Controller is {detail.controllerStatus}; actual state remains {detail.actualState} until a valid ACK.</span>
+                        </div>
+                      ) : detail.controllerStatus !== 'ONLINE' ? (
+                        <div className="banner banner-warn"><AlertTriangle size={14} /><span>Controller is {detail.controllerStatus}. Manual/scheduling actions may be blocked by backend safety rules.</span></div>
+                      ) : null}
                     </div>
                   </div>
 
@@ -625,11 +725,12 @@ export default function App() {
                       <label><span>Duration (seconds)</span><input type="number" min={10} max={600} value={manualDuration} onChange={(e) => setManualDuration(Number(e.target.value))} /></label>
                       <label className="span-2"><span>Reason</span><input value={manualReason} onChange={(e) => setManualReason(e.target.value)} placeholder="Maintenance inspection" /></label>
                     </div>
+                    {manualBlockReason && <div className="banner banner-warn"><AlertTriangle size={14} /><span>Manual actions disabled: {manualBlockReason} Backend validation remains authoritative.</span></div>}
                     <div className="inline-actions">
-                      <button className="btn btn-primary" disabled={manualBusy || !selectedId} onClick={() => void submitManualCommand()}>Request manual green</button>
-                      <button className="btn" disabled={manualBusy || !selectedId} onClick={() => void submitReturnToAuto()}>Return to automatic</button>
+                      <button className="btn btn-primary" disabled={manualBusy || !!manualBlockReason} onClick={() => void submitManualCommand()}>Request manual green</button>
+                      <button className="btn" disabled={manualBusy || !!manualBlockReason} onClick={() => void submitReturnToAuto()}>Return to automatic</button>
                     </div>
-                    <div className="muted small-note">Manual request will be rejected by backend when controller is OFFLINE/DEGRADED/UNKNOWN or when conflicting transition exists.</div>
+                    <div className="muted small-note">Manual actions are enabled only when the controller is ONLINE and no transition/pending command is active. The backend still enforces CONTROLLER_UNSAFE and transition rules.</div>
                     {manualMsg && <div className={`banner ${manualMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{manualMsg.text}</div>}
                   </div>
                   <div className="panel">
@@ -638,6 +739,8 @@ export default function App() {
                       <div><span className="meta-label">Desired</span><div><StatusBadge value={detail.desiredState} /></div></div>
                       <div><span className="meta-label">Actual</span><div><StatusBadge value={detail.actualState} /></div></div>
                       <div><span className="meta-label">Pending command</span><div className="mono">{pendingCommand?.id ?? 'None'}</div></div>
+                      <div><span className="meta-label">Last command</span><div className="mono">{lastCommand?.id ?? 'None'}</div></div>
+                      <div><span className="meta-label">Last status</span><div>{lastCommand ? <StatusBadge value={lastCommand.status} /> : '—'}</div></div>
                     </div>
                     <div className="form-grid">
                       <label className="span-2"><span>Command ID</span><input value={ackCommandId} onChange={(e) => setAckCommandId(e.target.value)} placeholder="cmd-..." /></label>
@@ -745,9 +848,10 @@ export default function App() {
               <div className="panel">
                 <div className="kv">
                   <div><span className="meta-label">Frontend API base URL</span><div className="mono">{(import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api (Vite proxy to localhost:4000)'}</div></div>
-                  <div><span className="meta-label">Polling interval</span><div>5 seconds (no overlapping poll loop)</div></div>
+                  <div><span className="meta-label">Realtime transport</span><div>Server-Sent Events (SSE) · <span className="mono">/api/events/stream</span></div></div>
+                  <div><span className="meta-label">SSE status</span><div><StatusBadge value={sseStatus} /> {lastEventAt ? `Last event ${fmtTime(lastEventAt)}` : 'No events received yet'}</div></div>
+                  <div><span className="meta-label">Polling fallback</span><div>{sseStatus === 'CONNECTED' && connection === 'connected' ? 'Inactive while SSE is connected' : `Active every ${POLL_FALLBACK_INTERVAL_MS / 1000}s until SSE reconnects`}</div></div>
                   <div><span className="meta-label">Backend health endpoint</span><div className="mono">/api/health</div></div>
-                  <div><span className="meta-label">SSE</span><div>Not implemented in this milestone (polling used).</div></div>
                 </div>
                 <div className="inline-actions" style={{ marginTop: 16 }}>
                   <button className="btn" onClick={async () => { try { const h = await api.get<{status:string;service:string}>('/health'); setGlobalError(null); alert(`Health OK: ${h.service}`); } catch (e) { alert(getErrorMessage(e)); } }}>Test health</button>

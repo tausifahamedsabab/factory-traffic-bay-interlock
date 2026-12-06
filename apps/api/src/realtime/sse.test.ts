@@ -133,6 +133,65 @@ describe('SSE /api/events/stream', () => {
     await reader.close();
   });
 
+  it('replays after last_event_id_hint query parameter', async () => {
+    const app = await startTestApp();
+    servers.push(app as any);
+
+    await fetch(`${app.base}/api/junctions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'j-1', name: 'J1' }) });
+    const firstEvent = app.eventBus.getBufferedEvents().find((event) => event.event_type === 'junction.created' && event.junction_id === 'j-1');
+    expect(firstEvent).toBeTruthy();
+
+    await fetch(`${app.base}/api/junctions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'j-2', name: 'J2' }) });
+
+    const res = await fetch(`${app.base}/api/events/stream?last_event_id_hint=${encodeURIComponent(firstEvent!.event_id)}`);
+    const reader = createSseReader(res);
+    const events = await reader.nextN(3, 2000);
+    expect(events.map((event) => event.event)).toContain('system.connected');
+    expect(events.some((event) => event.event === 'junction.created' && event.data?.junction_id === 'j-2')).toBe(true);
+    await reader.close();
+  });
+
+  it('delivers controller timeout and degraded events', async () => {
+    const app = await startTestApp();
+    servers.push(app as any);
+
+    const res = await fetch(`${app.base}/api/events/stream`);
+    const reader = createSseReader(res);
+    await reader.next(); // system.connected
+
+    await fetch(`${app.base}/api/junctions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'j-1', name: 'J1' }) });
+    await app.controllerService.issuePhaseCommand({ junctionId: 'j-1', requestedPhase: 'YELLOW', requestedDirection: 'NORTH', commandId: 'cmd-timeout-events' }, new Date());
+    await app.controllerService.processTimeout('cmd-timeout-events', new Date());
+
+    const events = await reader.nextN(12, 3000);
+    const types = events.map((event) => event.event);
+    expect(types).toContain('controller.command.pending');
+    expect(types).toContain('controller.timed_out');
+    expect(types).toContain('controller.degraded');
+    await reader.close();
+  });
+
+  it('exposes the latest command outcome in the controller status endpoint', async () => {
+    const app = await startTestApp();
+    servers.push(app as any);
+
+    await fetch(`${app.base}/api/junctions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'j-1', name: 'J1' }) });
+    await app.controllerService.issuePhaseCommand({ junctionId: 'j-1', requestedPhase: 'YELLOW', requestedDirection: 'NORTH', commandId: 'cmd-status' }, new Date('2026-01-01T00:00:00.000Z'));
+    await app.controllerService.processTimeout('cmd-status', new Date('2026-01-01T00:00:05.000Z'));
+
+    const res = await fetch(`${app.base}/api/controller/junctions/j-1/status`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.data.pendingCommands).toEqual([]);
+    expect(body.data.lastCommand).toMatchObject({
+      id: 'cmd-status',
+      status: 'TIMED_OUT',
+      outcome: 'TIMEOUT',
+      reason: 'Acknowledgement timeout',
+    });
+    expect(body.data.lastCommand.timeoutAt).toBe('2026-01-01T00:00:05.000Z');
+  });
+
   it('sends resync_required when Last-Event-ID is unknown', async () => {
     const app = await startTestApp();
     servers.push(app as any);

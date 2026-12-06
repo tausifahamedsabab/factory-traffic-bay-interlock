@@ -6,6 +6,8 @@ import type { RealtimeEvent, RealtimeEventBus, RealtimeEventType } from './event
 
 const querySchema = z.object({
   junction_id: z.string().trim().min(1).optional(),
+  // Fallback for clients that reconnect manually and cannot set the Last-Event-ID header.
+  last_event_id_hint: z.string().trim().min(1).optional(),
 });
 
 interface SseClient {
@@ -110,6 +112,8 @@ export function createSseRouter(bus: RealtimeEventBus, options: SseManagerOption
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+    // Encourage the browser to reconnect promptly if the stream drops.
+    res.write('retry: 3000\n\n');
 
     const client: SseClient = { id: String(nextClientId++), res, junctionId, closed: false };
     clients.add(client);
@@ -118,7 +122,7 @@ export function createSseRouter(bus: RealtimeEventBus, options: SseManagerOption
     sendToClient(client, makeEvent('system.connected', junctionId ?? null, { message: 'SSE connection established.', junctionId: junctionId ?? null }));
 
     // Last-Event-ID replay (best effort).
-    const lastEventId = req.header('last-event-id');
+    const lastEventId = req.header('last-event-id') ?? parsed.data.last_event_id_hint;
     if (lastEventId) {
       const replay = bus.replayAfter(lastEventId, junctionId);
       if (replay.resyncRequired) {

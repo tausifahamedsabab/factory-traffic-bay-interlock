@@ -7,6 +7,7 @@ import { SimulatedControllerAdapter } from '../../infrastructure/controller/cont
 import { JunctionLock } from './junction-lock.js';
 import { ControllerService, type Timer } from './controller.service.js';
 import { DomainError } from '../../domain/errors/domain-error.js';
+import { RealtimeEventBus } from '../../realtime/event-bus.js';
 
 class FakeTimer implements Timer {
   public scheduled: Array<{ fn: () => void | Promise<void>; delayMs: number }> = [];
@@ -36,6 +37,20 @@ function setup() {
   const service = new ControllerService(junctionRepo, cmdRepo, auditRepo, adapter, lock, timer, { timeoutMs: 5000 });
   junctionRepo.create({ id: 'j-1', name: 'J1', mode: 'AUTO', desiredState: 'GREEN', actualState: 'GREEN', controllerStatus: 'ONLINE' }, new Date('2026-01-01T00:00:00.000Z'));
   return { db, junctionRepo, auditRepo, cmdRepo, adapter, timer, service };
+}
+
+function setupWithEvents() {
+  const db = openDatabase({ filename: ':memory:' });
+  const junctionRepo = new JunctionRepository(db);
+  const auditRepo = new AuditLogRepository(db);
+  const cmdRepo = new ControllerCommandRepository(db);
+  const adapter = new SimulatedControllerAdapter();
+  const timer = new FakeTimer();
+  const lock = new JunctionLock();
+  const eventBus = new RealtimeEventBus({ maxBufferSize: 100 });
+  const service = new ControllerService(junctionRepo, cmdRepo, auditRepo, adapter, lock, timer, { timeoutMs: 5000, eventBus });
+  junctionRepo.create({ id: 'j-1', name: 'J1', mode: 'AUTO', desiredState: 'GREEN', actualState: 'GREEN', controllerStatus: 'ONLINE' }, new Date('2026-01-01T00:00:00.000Z'));
+  return { db, junctionRepo, auditRepo, cmdRepo, adapter, timer, service, eventBus };
 }
 
 describe('ControllerService', () => {
@@ -141,5 +156,35 @@ describe('ControllerService', () => {
     // no crash / both settled
     expect(a.status).toBe('fulfilled');
     expect(b.status).toBe('fulfilled');
+  });
+
+  it('publishes pending, timeout, degraded and junction update events', async () => {
+    const { service, eventBus, cmdRepo } = setupWithEvents();
+    const events: string[] = [];
+    eventBus.subscribe((event) => events.push(event.event_type));
+
+    await service.issuePhaseCommand({ junctionId: 'j-1', requestedPhase: 'YELLOW', requestedDirection: 'NORTH', commandId: 'cmd-events' }, new Date('2026-01-01T00:00:00.000Z'));
+    expect(events).toContain('controller.command.pending');
+    expect(events).toContain('junction.updated');
+
+    await service.processTimeout('cmd-events', new Date('2026-01-01T00:00:05.000Z'));
+    expect(events).toContain('controller.timed_out');
+    expect(events).toContain('controller.degraded');
+    expect(service.getLatestCommand('j-1')?.status).toBe('TIMED_OUT');
+    expect(cmdRepo.findById('cmd-events')?.status).toBe('TIMED_OUT');
+  });
+
+  it('publishes acknowledged and signal state change events on valid ACK', async () => {
+    const { service, eventBus } = setupWithEvents();
+    const events: string[] = [];
+    eventBus.subscribe((event) => events.push(event.event_type));
+
+    await service.issuePhaseCommand({ junctionId: 'j-1', requestedPhase: 'YELLOW', requestedDirection: 'NORTH', commandId: 'cmd-ack-events' }, new Date('2026-01-01T00:00:00.000Z'));
+    await service.processAcknowledgement({ junctionId: 'j-1', commandId: 'cmd-ack-events', outcome: 'ACK', reportedPhase: 'YELLOW' }, new Date('2026-01-01T00:00:01.000Z'));
+
+    expect(events).toContain('controller.acknowledged');
+    expect(events).toContain('signal.state.changed');
+    const acknowledged = eventBus.getBufferedEvents().find((event) => event.event_type === 'controller.acknowledged');
+    expect(acknowledged?.data).toMatchObject({ actualState: 'YELLOW', desiredState: 'YELLOW', controllerStatus: 'ONLINE' });
   });
 });

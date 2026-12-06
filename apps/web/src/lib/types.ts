@@ -84,6 +84,7 @@ export interface ControllerCommand {
 export interface ControllerStatusResponse {
   junction: Junction;
   pendingCommands: ControllerCommand[];
+  lastCommand: ControllerCommand | null;
 }
 
 export interface ApiErrorBody {

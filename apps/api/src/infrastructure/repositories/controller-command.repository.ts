@@ -103,6 +103,13 @@ export class ControllerCommandRepository {
     return row ? map(row) : null;
   }
 
+  findLatestByJunction(junctionId: string): ControllerCommandRecord | null {
+    const row = this.db.prepare(
+      `SELECT * FROM controller_commands WHERE junction_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ).get(junctionId) as Row | undefined;
+    return row ? map(row) : null;
+  }
+
   markFinal(input: {
     id: string;
     status: ControllerCommandStatus;

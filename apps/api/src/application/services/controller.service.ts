@@ -8,6 +8,7 @@ import { AuditLogRepository } from '../../infrastructure/repositories/audit-log.
 import { JunctionRepository } from '../../infrastructure/repositories/junction.repository.js';
 import { ControllerCommandRepository, type ControllerCommandRecord } from '../../infrastructure/repositories/controller-command.repository.js';
 import type { ControllerAdapter } from '../../infrastructure/controller/controller-adapter.js';
+import type { RealtimeEventBus, RealtimeEventType } from '../../realtime/event-bus.js';
 import { JunctionLock } from './junction-lock.js';
 
 export interface Timer {
@@ -55,6 +56,7 @@ export interface ControllerAckConfirmed {
 export class ControllerService {
   private readonly timeoutMs: number;
   private readonly onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void;
+  private readonly eventBus?: RealtimeEventBus;
 
   constructor(
     private readonly junctionRepository: JunctionRepository,
@@ -63,10 +65,11 @@ export class ControllerService {
     private readonly adapter: ControllerAdapter,
     private readonly lock: JunctionLock,
     private readonly timer: Timer = realTimer,
-    options?: { timeoutMs?: number; onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void },
+    options?: { timeoutMs?: number; onAckConfirmed?: (event: ControllerAckConfirmed) => Promise<void> | void; eventBus?: RealtimeEventBus },
   ) {
     this.timeoutMs = options?.timeoutMs ?? 5000;
     this.onAckConfirmed = options?.onAckConfirmed;
+    this.eventBus = options?.eventBus;
   }
 
   async issuePhaseCommand(input: IssueCommandInput, now: Date = new Date()): Promise<CommandProcessResult> {
@@ -137,16 +140,35 @@ export class ControllerService {
           metadata: { commandId, reason: sendResult.message ?? null },
           createdAt: now.toISOString(),
         });
-        return { command: this.commandRepository.findById(commandId)!, junction: this.requireJunction(input.junctionId), message: 'Controller offline; command not confirmed.' };
+        const offlineJunction = this.requireJunction(input.junctionId);
+        this.publish('controller.offline', input.junctionId, {
+          commandId,
+          reason: sendResult.message ?? 'Controller offline',
+          controllerStatus: offlineJunction.controllerStatus,
+          preservedActualState: offlineJunction.actualState,
+        });
+        this.publish('junction.updated', input.junctionId, this.junctionEventData(offlineJunction, commandId));
+        return { command: this.commandRepository.findById(commandId)!, junction: offlineJunction, message: 'Controller offline; command not confirmed.' };
       }
 
       // mark as online/awaiting ack
       this.junctionRepository.updateControllerStatus(input.junctionId, 'ONLINE', now.toISOString());
+      const awaitingJunction = this.requireJunction(input.junctionId);
+      this.publish('controller.command.pending', input.junctionId, {
+        commandId,
+        requestedPhase: input.requestedPhase,
+        requestedDirection: input.requestedDirection,
+        reason: input.reason ?? null,
+        controllerStatus: awaitingJunction.controllerStatus,
+        desiredState: awaitingJunction.desiredState,
+        actualState: awaitingJunction.actualState,
+      });
+      this.publish('junction.updated', input.junctionId, this.junctionEventData(awaitingJunction, commandId));
 
       // schedule timeout check (non-blocking)
       this.timer.schedule(() => { void this.processTimeout(commandId, new Date()).catch(() => undefined); }, this.timeoutMs);
 
-      return { command: this.commandRepository.findById(commandId)!, junction: this.requireJunction(input.junctionId), message: 'Command sent; awaiting acknowledgement.' };
+      return { command: this.commandRepository.findById(commandId)!, junction: awaitingJunction, message: 'Command sent; awaiting acknowledgement.' };
   }
 
   async processAcknowledgement(input: AckInput, now: Date = new Date()): Promise<CommandProcessResult> {
@@ -156,6 +178,11 @@ export class ControllerService {
       const cmd = this.commandRepository.findById(input.commandId);
       const junction = this.requireJunction(input.junctionId);
       if (!cmd) throw new DomainError('INVALID_JUNCTION_STATE', `Unknown command ${input.commandId}.`, { commandId: input.commandId });
+      this.publish('controller.command.pending', input.junctionId, {
+        commandId: input.commandId,
+        message: `Delayed ACK scheduled in ${delayMs}ms.`,
+        scheduled: true,
+      });
       return { command: cmd, junction, message: `Delayed ACK scheduled in ${delayMs}ms.`, scheduled: true };
     }
 
@@ -222,6 +249,8 @@ export class ControllerService {
     if (confirmedEvent && this.onAckConfirmed) {
       try { await this.onAckConfirmed(confirmedEvent); } catch (err) { console.error('[controller] onAckConfirmed failed', err); }
     }
+    // Publish only after the lock is released and any ACK-side scheduler reconciliation has run.
+    this.publishAckOutcome(input, result, confirmedEvent);
     if ((result as any).confirmedEvent) delete (result as any).confirmedEvent;
     return result;
   }
@@ -229,7 +258,7 @@ export class ControllerService {
   async processTimeout(commandId: string, now: Date = new Date()): Promise<CommandProcessResult | null> {
     const command = this.commandRepository.findById(commandId);
     if (!command) return null;
-    return this.lock.runExclusive(command.junctionId, async () => {
+    const result = await this.lock.runExclusive(command.junctionId, async () => {
       const current = this.commandRepository.findById(commandId);
       if (!current || current.status !== 'PENDING') return current ? { command: current, junction: this.requireJunction(current.junctionId), message: 'No timeout action needed.', duplicate: true } : null;
       this.commandRepository.markFinal({ id: current.id, status: 'TIMED_OUT', outcome: 'TIMEOUT', reason: 'Acknowledgement timeout', updatedAt: now.toISOString(), timeoutAt: now.toISOString() });
@@ -237,10 +266,117 @@ export class ControllerService {
       this.auditLogRepository.create({ junctionId: current.junctionId, eventType: 'CONTROLLER_TIMEOUT', description: `Controller command ${current.id} timed out; desired/actual divergence possible.`, metadata: { commandId: current.id, requestedPhase: current.requestedPhase, preservedActualState: this.requireJunction(current.junctionId).actualState }, createdAt: now.toISOString() });
       return { command: this.commandRepository.findById(current.id)!, junction: this.requireJunction(current.junctionId), message: 'Command timed out; controller marked DEGRADED.' };
     });
+    if (result && !result.duplicate && result.command.status === 'TIMED_OUT') {
+      const junction = result.junction;
+      this.publish('controller.timed_out', command.junctionId, {
+        commandId: result.command.id,
+        requestedPhase: result.command.requestedPhase,
+        requestedDirection: result.command.requestedDirection,
+        timeoutAt: result.command.timeoutAt ?? now.toISOString(),
+        reason: result.command.reason ?? 'Acknowledgement timeout',
+        controllerStatus: junction.controllerStatus,
+        preservedActualState: junction.actualState,
+        desiredState: junction.desiredState,
+      });
+      this.publish('controller.degraded', command.junctionId, {
+        commandId: result.command.id,
+        controllerStatus: junction.controllerStatus,
+        reason: 'COMMAND_TIMEOUT',
+      });
+      this.publish('junction.updated', command.junctionId, this.junctionEventData(junction, result.command.id));
+    }
+    return result;
   }
 
   getPendingCommands(junctionId: string): ControllerCommandRecord[] {
     return this.commandRepository.listPendingByJunction(junctionId);
+  }
+
+  getLatestCommand(junctionId: string): ControllerCommandRecord | null {
+    return this.commandRepository.findLatestByJunction(junctionId);
+  }
+
+  private publish(eventType: RealtimeEventType, junctionId: string, data: Record<string, unknown>): void {
+    this.eventBus?.publish({ event_type: eventType, junction_id: junctionId, data });
+  }
+
+  private junctionEventData(junction: Junction, commandId: string | null = null): Record<string, unknown> {
+    return {
+      commandId,
+      mode: junction.mode,
+      desiredState: junction.desiredState,
+      actualState: junction.actualState,
+      controllerStatus: junction.controllerStatus,
+      transitionDeadlineAt: junction.transitionDeadlineAt,
+    };
+  }
+
+  private publishAckOutcome(input: AckInput, result: CommandProcessResult, confirmedEvent?: ControllerAckConfirmed): void {
+    if (result.duplicate) return;
+    const junction = result.junction;
+    const command = result.command;
+
+    if (input.outcome === 'ACK' && confirmedEvent) {
+      this.publish('controller.acknowledged', input.junctionId, {
+        commandId: command.id,
+        reportedPhase: command.reportedPhase,
+        reportedDirection: command.reportedDirection,
+        actualState: junction.actualState,
+        desiredState: junction.desiredState,
+        controllerStatus: junction.controllerStatus,
+      });
+      this.publish('signal.state.changed', input.junctionId, {
+        actualState: junction.actualState,
+        desiredState: junction.desiredState,
+        controllerStatus: junction.controllerStatus,
+        source: 'controller_ack',
+      });
+      this.publish('junction.updated', input.junctionId, this.junctionEventData(junction, command.id));
+      return;
+    }
+
+    if (input.outcome === 'ACK') {
+      // ACK mismatch was finalised as NACKED / DEGRADED; never publish a success.
+      this.publish('controller.rejected', input.junctionId, {
+        commandId: command.id,
+        outcome: command.outcome ?? 'ACK_MISMATCH',
+        requestedPhase: command.requestedPhase,
+        reportedPhase: command.reportedPhase,
+        reason: command.reason,
+      });
+      this.publish('controller.degraded', input.junctionId, {
+        commandId: command.id,
+        controllerStatus: junction.controllerStatus,
+        reason: command.reason ?? 'ACK mismatch',
+      });
+      this.publish('junction.updated', input.junctionId, this.junctionEventData(junction, command.id));
+      return;
+    }
+
+    if (input.outcome === 'NACK') {
+      this.publish('controller.rejected', input.junctionId, {
+        commandId: command.id,
+        outcome: 'NACK',
+        reason: command.reason,
+      });
+      this.publish('controller.degraded', input.junctionId, {
+        commandId: command.id,
+        controllerStatus: junction.controllerStatus,
+        reason: command.reason ?? 'Controller rejected command',
+      });
+      this.publish('junction.updated', input.junctionId, this.junctionEventData(junction, command.id));
+      return;
+    }
+
+    if (input.outcome === 'OFFLINE') {
+      this.publish('controller.offline', input.junctionId, {
+        commandId: command.id,
+        reason: command.reason,
+        controllerStatus: junction.controllerStatus,
+        preservedActualState: junction.actualState,
+      });
+      this.publish('junction.updated', input.junctionId, this.junctionEventData(junction, command.id));
+    }
   }
 
   private requireJunction(junctionId: string): Junction {
