@@ -61,18 +61,28 @@ function makeEnvelope(eventId: string, eventType = 'junction.updated'): SseEnvel
   };
 }
 
-function setupClient() {
+function setupClient(options?: { staleAfterMs?: number }) {
   FakeEventSource.instances = [];
-  const timers: Array<{ fn: () => void; ms: number }> = [];
+  let now = 0;
+  const timers: Array<{ fn: () => void; ms: number; kind: 'timeout' | 'interval'; active: boolean }> = [];
+  const setTimer = (kind: 'timeout' | 'interval') => (fn: () => void, ms: number) => {
+    timers.push({ fn, ms, kind, active: true });
+    return timers.length;
+  };
+  const clearTimer = (id: number) => { if (timers[id - 1]) timers[id - 1].active = false; };
   const client = new RealtimeSseClient({
     eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
-    setTimeoutFn: (fn, ms) => {
-      timers.push({ fn, ms });
-      return timers.length;
-    },
-    clearTimeoutFn: () => undefined,
+    setTimeoutFn: setTimer('timeout'),
+    clearTimeoutFn: clearTimer,
+    setIntervalFn: setTimer('interval'),
+    clearIntervalFn: clearTimer,
+    nowFn: () => now,
+    staleAfterMs: options?.staleAfterMs ?? 30_000,
   });
-  return { client, timers };
+  const runTimeouts = () => { for (const t of timers) { if (t.active && t.kind === 'timeout') { t.active = false; t.fn(); } } };
+  const runIntervals = () => { for (const t of timers) { if (t.active && t.kind === 'interval') t.fn(); } };
+  const advance = (ms: number) => { now += ms; runIntervals(); };
+  return { client, timers, runTimeouts, runIntervals, advance };
 }
 
 describe('RealtimeSseClient', () => {
@@ -132,18 +142,66 @@ describe('RealtimeSseClient', () => {
   });
 
   it('reconnects with the last event id hint after a closed stream', () => {
-    const { client, timers } = setupClient();
+    const { client, runTimeouts } = setupClient();
     client.connect();
     const first = FakeEventSource.instances[0];
     first.emitOpen();
     first.emit('junction.updated', makeEnvelope('event-replay'), 'event-replay');
 
     first.emitError(2);
-    expect(timers).toHaveLength(1);
-
-    timers[0].fn();
+    expect(client.getStatus()).toBe('RECONNECTING');
+    runTimeouts();
 
     expect(FakeEventSource.instances).toHaveLength(2);
     expect(FakeEventSource.instances[1].url).toContain('last_event_id_hint=event-replay');
+  });
+
+  it('marks reconnecting and forces reconnect when an error occurs before close', () => {
+    const { client, runTimeouts } = setupClient();
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+
+    first.emitError(0); // connecting/unclean error, not CLOSED
+    expect(client.getStatus()).toBe('RECONNECTING');
+    expect(first.readyState).toBe(2); // closed by client
+
+    runTimeouts();
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(statuses).toContain('RECONNECTING');
+  });
+
+  it('marks reconnecting when no events are seen within stale timeout (dead connection)', () => {
+    const { client, advance, runTimeouts } = setupClient({ staleAfterMs: 30_000 });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+    expect(client.getStatus()).toBe('CONNECTED');
+
+    advance(31_000); // watchdog tick sees stale connection
+    expect(client.getStatus()).toBe('RECONNECTING');
+    expect(first.readyState).toBe(2);
+
+    runTimeouts();
+    expect(FakeEventSource.instances).toHaveLength(2);
+    FakeEventSource.instances[1].emitOpen();
+    expect(client.getStatus()).toBe('CONNECTED');
+  });
+
+  it('does not mark stale while recent events are arriving', () => {
+    const { client, advance } = setupClient({ staleAfterMs: 30_000 });
+    client.connect();
+    const first = FakeEventSource.instances[0];
+    first.emitOpen();
+    first.emit('junction.updated', makeEnvelope('e1'), 'e1');
+    advance(20_000);
+    expect(client.getStatus()).toBe('CONNECTED');
+    first.emit('junction.updated', makeEnvelope('e2'), 'e2');
+    advance(20_000);
+    expect(client.getStatus()).toBe('CONNECTED');
   });
 });

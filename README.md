@@ -58,7 +58,7 @@ flowchart LR
 
 ## Scheduling & State Machine
 - **State machine:** `GREEN -> YELLOW -> ALL_RED -> GREEN` only. No direct `GREEN -> GREEN`. YELLOW=5s, ALL_RED=2s deadlines.
-- **Scheduler:** deterministic score = `(priorityWeight * 1000) + queueCount + waitMinutes`, starvation boost after 60s (configurable in code). Tie-break: higher score, then EMERGENCY presence, then longer wait, then fixed direction order.
+- **Scheduler (deterministic):** for each direction, `waitSeconds = min(waitSeconds, 120)`, `queueBonus = min(queueSize, 10) * 5`, `starvationBonus = 1000` when `waitSeconds >= 60` else `0`, and `score = (highestPriority * 100) + queueSize + (waitSeconds * 1) + queueBonus + starvationBonus`. Priorities: `EMERGENCY=4, TRUCK=3, FORKLIFT=2, EMPLOYEE_VEHICLE=1`. Tie-break: higher score, then EMERGENCY presence, then longer wait, then fixed direction order (`NORTH,SOUTH,EAST,WEST`).
 - **Emergency preemption:** emergency arrivals mark emergency intent and preempt via safe transition sequence; no transition skipping.
 - **Manual control:** operator sends intent (`MANUAL_GREEN_REQUEST` / `RETURN_TO_AUTOMATIC`), never raw signal states.
 - **Actual confirmation:** desired state may change before physical confirmation; actual state is confirmed only via valid controller ACK path.
@@ -142,6 +142,7 @@ Frontend (`apps/web`, optional):
 - `VITE_API_PROXY_TARGET` (Vite dev proxy target, default `http://localhost:4000`)
 
 ## Testing & Stress Testing
+The dashboard includes a one-click **Concurrent Stress Test** (Operator Controls) that fires 4-5 rapid real backend requests (truck arrival, emergency arrival, manual override intent, forklift arrival, clearance) and displays per-request results. This exercises real API concurrency/validation behavior (not a frontend animation).
 ```powershell
 npm run typecheck -w apps/api
 npm run build -w apps/api
@@ -160,7 +161,7 @@ See [`docs/TESTING-AND-RELIABILITY.md`](docs/TESTING-AND-RELIABILITY.md) for cov
 - **Controller is simulated** (no real PLC/hardware integration). Physical state cannot be known after restart without controller reconciliation.
 - **Signal model:** implementation uses junction phase state (`GREEN/YELLOW/ALL_RED`) plus scheduler direction intent; conflict invariant is cross-axis (N/S parallel allowed, E/W parallel allowed). The prompt text mentioning N/S and E/W never green simultaneously conflicts with the existing implemented/tested model; code/tests were kept consistent with implemented model.
 - **Emergency mode visibility:** scheduler emergency state is internal; dashboard shows mode/desired/actual/controller/queues and SSE-driven refreshes.
-- **Manual expiry enforcement:** deadlines are persisted, but expiry processing is invoked via service method (no background broker/worker).
+- **Manual expiry enforcement:** expiry deadlines are persisted; `ManualExpiryWorker` runs once on startup and polls periodically (`MANUAL_EXPIRY_POLL_MS`, default 5000ms). Unsafe controller states block automatic return-to-AUTO and remain fail-safe.
 - **SSE durability:** best-effort replay from bounded in-memory buffer only; `system.resync_required` triggers snapshot refetch.
 - **AuthN/AuthZ:** not implemented. Operator/command endpoints should be protected before real deployment.
 - **No Redis/message broker** by design constraint.

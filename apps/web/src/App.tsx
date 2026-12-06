@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -102,6 +102,153 @@ function StatusBadge({ value }: { value: string }) {
   return <span className={`status-badge ${badgeTone(value)}`}>{value}</span>;
 }
 
+function Skeleton({ className = '', style }: { className?: string; style?: import('react').CSSProperties }) {
+  return <div className={`skeleton ${className}`.trim()} style={style} aria-hidden="true" />;
+}
+
+function SkeletonPage({ label }: { label: string }) {
+  return <span className="sr-only" role="status" aria-live="polite">{label}</span>;
+}
+
+function OverviewSkeleton() {
+  return (
+    <div className="page-stack" aria-busy="true">
+      <SkeletonPage label="Loading overview dashboard data" />
+      <div className="stats-grid">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div className="panel stat-card" key={i}>
+            <div className="stat-top">
+              <div className="skeleton-stack" style={{ width: '65%' }}>
+                <Skeleton className="skeleton-line sm" style={{ width: '70%' }} />
+              </div>
+              <Skeleton className="skeleton-circle" />
+            </div>
+            <Skeleton className="skeleton-stat-value" />
+            <Skeleton className="skeleton-line sm" style={{ width: '80%', marginTop: 10 }} />
+          </div>
+        ))}
+      </div>
+      <div className="section-head">
+        <div style={{ width: 'min(420px,100%)' }}>
+          <Skeleton className="skeleton-line sm" style={{ width: 120, marginBottom: 10 }} />
+          <Skeleton className="skeleton-line xl" style={{ width: 220, marginBottom: 10 }} />
+          <Skeleton className="skeleton-line" style={{ width: '100%' }} />
+        </div>
+        <Skeleton className="skeleton-pill" style={{ width: 110, height: 40 }} />
+      </div>
+      <div className="junction-grid">
+        {Array.from({ length: 2 }).map((_, i) => (
+          <div className="panel junction-card skeleton-card" key={i}>
+            <div className="skeleton-between" style={{ marginBottom: 16 }}>
+              <div className="skeleton-stack" style={{ width: '60%' }}>
+                <Skeleton className="skeleton-line lg" style={{ width: '70%' }} />
+                <Skeleton className="skeleton-line sm" style={{ width: '45%' }} />
+              </div>
+              <Skeleton className="skeleton-pill" />
+            </div>
+            <div className="junction-meta" style={{ marginBottom: 16 }}>
+              {Array.from({ length: 3 }).map((__, j) => (
+                <div key={j} className="skeleton-stack">
+                  <Skeleton className="skeleton-line sm" style={{ width: 60 }} />
+                  <Skeleton className="skeleton-pill" style={{ width: 72 }} />
+                </div>
+              ))}
+            </div>
+            <Skeleton className="skeleton-block" style={{ height: 44 }} />
+            <div className="skeleton-between" style={{ marginTop: 14 }}>
+              <Skeleton className="skeleton-line sm" style={{ width: '45%' }} />
+              <Skeleton className="skeleton-line sm" style={{ width: 50 }} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DetailSkeleton({ label }: { label: string }) {
+  return (
+    <div className="page-stack" aria-busy="true">
+      <SkeletonPage label={label} />
+      <div className="detail-grid">
+        <div className="panel">
+          <div className="panel-head">
+            <Skeleton className="skeleton-line lg" style={{ width: 140 }} />
+            <Skeleton className="skeleton-pill" style={{ width: 100 }} />
+          </div>
+          <div className="state-compare">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div className="state-box" key={i}>
+                <Skeleton className="skeleton-line sm" style={{ width: 90, marginBottom: 10 }} />
+                <Skeleton className="skeleton-pill" style={{ width: 80 }} />
+              </div>
+            ))}
+          </div>
+          <div className="signal-grid">
+            {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="skeleton-signal" />)}
+          </div>
+        </div>
+        <div className="panel">
+          <div className="panel-head">
+            <Skeleton className="skeleton-line lg" style={{ width: 160 }} />
+            <Skeleton className="skeleton-pill" style={{ width: 90 }} />
+          </div>
+          <div className="skeleton-stack">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div className="skeleton-between" key={i}>
+                <Skeleton className="skeleton-line sm" style={{ width: '30%' }} />
+                <Skeleton className="skeleton-line sm" style={{ width: '45%' }} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="detail-grid">
+        <div className="panel">
+          <div className="panel-head"><Skeleton className="skeleton-line lg" style={{ width: 120 }} /></div>
+          <div className="skeleton-stack">
+            {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="skeleton-block" style={{ height: 62 }} />)}
+          </div>
+        </div>
+        <div className="panel">
+          <div className="panel-head"><Skeleton className="skeleton-line lg" style={{ width: 180 }} /></div>
+          <div className="skeleton-form-grid">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div className="skeleton-stack" key={i}>
+                <Skeleton className="skeleton-line sm" style={{ width: 80 }} />
+                <Skeleton className="skeleton-input" />
+              </div>
+            ))}
+          </div>
+          <Skeleton className="skeleton-pill" style={{ width: 140, height: 40, marginTop: 16 }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AuditSkeleton() {
+  return (
+    <div aria-busy="true">
+      <SkeletonPage label="Loading audit history" />
+      <div className="skeleton-table">
+        <div className="skeleton-table-row header">
+          {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="skeleton-line" />)}
+        </div>
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div className="skeleton-table-row" key={i}>
+            <Skeleton className="skeleton-line" style={{ width: '80%' }} />
+            <Skeleton className="skeleton-line" style={{ width: '55%' }} />
+            <Skeleton className="skeleton-line" style={{ width: '70%' }} />
+            <Skeleton className="skeleton-line" />
+            <Skeleton className="skeleton-line" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function StatCard({ label, value, icon: Icon, tone = 'tone-neutral', meta }: { label: string; value: string | number; icon: typeof Activity; tone?: string; meta?: string }) {
   return (
     <div className="panel stat-card">
@@ -203,6 +350,9 @@ export default function App() {
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
+
+  const [stressBusy, setStressBusy] = useState(false);
+  const [stressResults, setStressResults] = useState<Array<{ label: string; ok: boolean; status: number | null; message: string; at: string }>>([]);
 
   const selected = useMemo(() => junctions.find((j) => j.id === selectedId) ?? null, [junctions, selectedId]);
   const selectedIdRef = useRef(selectedId);
@@ -460,6 +610,45 @@ export default function App() {
     finally { setAckBusy(false); }
   }
 
+  async function runConcurrentStressTest() {
+    if (!selectedId) return;
+    if (!window.confirm(`Run concurrent stress test on ${selectedId}? This sends 5 rapid real backend requests (truck + emergency + manual override + forklift + employee).`)) return;
+    setStressBusy(true);
+    const startedAt = new Date().toLocaleTimeString();
+    const mkEvent = (vehicleType: VehicleType, direction: Direction, eventType: TelemetryEventType, vehicleId: string) => ({
+      event_id: uid('stress-evt'),
+      junction_id: selectedId,
+      vehicle_id: vehicleId,
+      vehicle_type: vehicleType,
+      direction,
+      sequence_no: nextSeq(selectedId, vehicleId),
+      event_type: eventType,
+      timestamp: nowIso(),
+    });
+    const calls: Array<{ label: string; run: () => Promise<{ status: number; message: string }> }> = [
+      { label: 'Telemetry TRUCK ARRIVED NORTH', run: async () => { const r = await api.post<TelemetryResponse>('/telemetry/events', mkEvent('TRUCK','NORTH','VEHICLE_ARRIVED',`STRESS-TRUCK-${Date.now().toString().slice(-4)}`)); return { status: 201, message: r.message }; } },
+      { label: 'Telemetry EMERGENCY ARRIVED EAST', run: async () => { const r = await api.post<TelemetryResponse>('/telemetry/events', mkEvent('EMERGENCY','EAST','VEHICLE_ARRIVED',`STRESS-AMB-${Date.now().toString().slice(-4)}`)); return { status: 201, message: r.message }; } },
+      { label: 'Manual override MANUAL_GREEN_REQUEST WEST', run: async () => { const r = await api.post<OperatorCommandResponse>(`/junctions/${encodeURIComponent(selectedId)}/commands`, { command: 'MANUAL_GREEN_REQUEST', direction: 'WEST', operator_id: operatorId.trim() || 'stress-operator', reason: 'Concurrent stress test', duration_seconds: 60, request_id: uid('stress-manual') }); return { status: 201, message: r.message }; } },
+      { label: 'Telemetry FORKLIFT ARRIVED SOUTH', run: async () => { const r = await api.post<TelemetryResponse>('/telemetry/events', mkEvent('FORKLIFT','SOUTH','VEHICLE_ARRIVED',`STRESS-FORK-${Date.now().toString().slice(-4)}`)); return { status: 201, message: r.message }; } },
+      { label: 'Telemetry EMPLOYEE ARRIVED NORTH', run: async () => { const r = await api.post<TelemetryResponse>('/telemetry/events', mkEvent('EMPLOYEE_VEHICLE','NORTH','VEHICLE_ARRIVED',`STRESS-CAR-${Date.now().toString().slice(-4)}`)); return { status: 201, message: r.message }; } },
+    ];
+
+    const settled = await Promise.allSettled(calls.map((c) => c.run()));
+    const results = settled.map((r, i) => {
+      if (r.status === 'fulfilled') return { label: calls[i].label, ok: true, status: r.value.status, message: r.value.message, at: startedAt };
+      const err = r.reason;
+      if (err instanceof ApiError) return { label: calls[i].label, ok: false, status: err.status, message: `${err.message}${err.code ? ` (${err.code})` : ''}`, at: startedAt };
+      return { label: calls[i].label, ok: false, status: null, message: getErrorMessage(err), at: startedAt };
+    });
+    setStressResults(results);
+    setRecentEvents((prev) => [
+      ...results.map((r) => ({ at: new Date().toLocaleTimeString(), msg: `[STRESS] ${r.label} -> ${r.ok ? 'OK' : 'ERR'} ${r.status ?? ''} ${r.message}`, tone: (r.ok ? 'ok' : 'err') as 'ok' | 'err' })),
+      ...prev,
+    ].slice(0, 20));
+    await Promise.all([loadJunctions(), loadDetail(selectedId)]);
+    setStressBusy(false);
+  }
+
   async function createJunction() {
     const id = newJunctionId.trim();
     const name = newJunctionName.trim();
@@ -536,7 +725,7 @@ export default function App() {
         <header className="topbar">
           <div>
             <div className="topbar-title">{PAGES.find((p) => p.id === page)?.label}</div>
-            <div className="topbar-sub">Industrial operator dashboard · backend-driven state</div>
+            <div className="topbar-sub">Real-time industrial traffic operations, controller state, and safety controls.</div>
           </div>
           <div className="topbar-right">
             <label className="topbar-field">
@@ -582,14 +771,15 @@ export default function App() {
                 </div>
                 <button className="btn" onClick={() => void loadJunctions()}><RefreshCw size={14} />Refresh</button>
               </div>
-              {loadingJunctions && junctions.length === 0 ? <div className="panel empty">Loading junctions…</div> : null}
-              {!loadingJunctions && junctions.length === 0 ? (
+              {loadingJunctions && junctions.length === 0 ? (
+                <OverviewSkeleton />
+              ) : !loadingJunctions && junctions.length === 0 ? (
                 <div className="panel empty">
                   <div>{CREATE_JUNCTION_HINT}</div>
                   <button className="btn btn-primary" onClick={() => setPage('settings')}><Plus size={14} />Open System Settings</button>
                 </div>
-              ) : null}
-              <div className="junction-grid">
+              ) : (
+                <div className="junction-grid">
                 {junctions.map((j) => (
                   <button key={j.id} className={`panel junction-card ${j.id === selectedId ? 'selected' : ''}`} onClick={() => { setSelectedId(j.id); setPage('junctions'); }}>
                     <div className="junction-card-top">
@@ -612,6 +802,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              )}
             </div>
           )}
 
@@ -625,7 +816,7 @@ export default function App() {
               </div>
               {detailError && <div className="banner banner-error"><AlertTriangle size={16} /><span>{detailError}</span></div>}
               {!selectedId && <div className="panel empty">Select a junction.</div>}
-              {selectedId && loadingDetail && !detail && <div className="panel empty">Loading junction details…</div>}
+              {selectedId && loadingDetail && !detail && <DetailSkeleton label="Loading junction details" />}
               {detail && (
                 <>
                   <div className="detail-grid">
@@ -651,11 +842,11 @@ export default function App() {
                       <div className="kv">
                         <div><span className="meta-label">Controller</span><div><StatusBadge value={detail.controllerStatus} /></div></div>
                         <div><span className="meta-label">Pending command</span><div className="mono">{pendingCommand?.id ?? 'None'}</div></div>
-                        <div><span className="meta-label">Latest command</span><div className="mono">{displayedCommand?.id ?? '—'}</div></div>
-                        <div><span className="meta-label">Requested phase</span><div>{displayedCommand?.requestedPhase ?? '—'}</div></div>
-                        <div><span className="meta-label">Command status</span><div>{displayedCommand?.status ?? '—'}</div></div>
-                        <div><span className="meta-label">Last outcome</span><div>{displayedCommand?.outcome ?? '—'}</div></div>
-                        <div><span className="meta-label">Reason</span><div>{displayedCommand?.reason ?? '—'}</div></div>
+                        <div><span className="meta-label">Latest command</span><div className="mono">{displayedCommand?.id ?? '?'}</div></div>
+                        <div><span className="meta-label">Requested phase</span><div>{displayedCommand?.requestedPhase ?? '?'}</div></div>
+                        <div><span className="meta-label">Command status</span><div>{displayedCommand?.status ?? '?'}</div></div>
+                        <div><span className="meta-label">Last outcome</span><div>{displayedCommand?.outcome ?? '?'}</div></div>
+                        <div><span className="meta-label">Reason</span><div>{displayedCommand?.reason ?? '?'}</div></div>
                         <div><span className="meta-label">Last command update</span><div className="mono small">{fmtTime(displayedCommand?.timeoutAt ?? displayedCommand?.ackedAt ?? displayedCommand?.updatedAt)}</div></div>
                         <div><span className="meta-label">Transition deadline</span><div className="mono small">{fmtTime(detail.transitionDeadlineAt)}</div></div>
                       </div>
@@ -698,7 +889,7 @@ export default function App() {
                         <label><span>Event type</span><select value={telemetryEventType} onChange={(e) => setTelemetryEventType(e.target.value as TelemetryEventType)}><option value="VEHICLE_ARRIVED">VEHICLE_ARRIVED</option><option value="VEHICLE_CLEARED">VEHICLE_CLEARED</option></select></label>
                       </div>
                       <div className="inline-actions">
-                        <button className="btn btn-primary" disabled={telemetryBusy || !selectedId} onClick={() => void submitTelemetry()}>{telemetryBusy ? 'Submitting…' : 'Submit event'}</button>
+                        <button className="btn btn-primary" disabled={telemetryBusy || !selectedId} onClick={() => void submitTelemetry()}>{telemetryBusy ? 'Submitting...' : 'Submit event'}</button>
                         <button className="btn" disabled={telemetryBusy || !selectedId} onClick={() => void submitTelemetry('VEHICLE_ARRIVED', 'EMERGENCY', telemetryDirection)}><Siren size={14} />Simulate emergency arrival</button>
                       </div>
                       {telemetryMsg && <div className={`banner ${telemetryMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{telemetryMsg.text}</div>}
@@ -716,6 +907,7 @@ export default function App() {
                 <div><div className="section-kicker">Safe control</div><h2>Operator controls</h2><p className="muted">Sends real backend commands. Manual commands are intent-only (no raw signal states).</p></div>
               </div>
               {!selectedId && <div className="panel empty">Select a junction.</div>}
+              {selectedId && loadingDetail && !detail && <DetailSkeleton label="Loading operator controls" />}
               {detail && (
                 <div className="detail-grid">
                   <div className="panel">
@@ -734,6 +926,24 @@ export default function App() {
                     <div className="muted small-note">Manual actions are enabled only when the controller is ONLINE and no transition/pending command is active. The backend still enforces CONTROLLER_UNSAFE and transition rules.</div>
                     {manualMsg && <div className={`banner ${manualMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{manualMsg.text}</div>}
                   </div>
+                  <div className="panel">
+                    <div className="panel-head"><h3>Concurrent stress test</h3><span className="muted small">One-click</span></div>
+                    <p className="muted small-note" style={{ marginTop: 0 }}>Fires 5 rapid real backend requests (Truck + Emergency + Manual Override + Forklift + Employee). Results show actual API responses; no fake UI-only simulation.</p>
+                    <div className="inline-actions">
+                      <button className="btn btn-primary" disabled={stressBusy || !selectedId} onClick={() => void runConcurrentStressTest()}>{stressBusy ? 'Running stress test...' : 'Run concurrent stress test'}</button>
+                    </div>
+                    {stressResults.length > 0 && (
+                      <ul className="event-list" style={{ marginTop: 12 }}>
+                        {stressResults.map((r, i) => (
+                          <li key={i} className={r.ok ? 'event-ok' : 'event-err'}>
+                            <span className="mono small">{r.status ?? '-'}</span>
+                            <span><strong>{r.ok ? 'OK' : 'FAILED'}</strong> {r.label} ? {r.message}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
                   <div className="panel">
                     <div className="panel-head"><h3>Controller simulation</h3><StatusBadge value={detail.controllerStatus} /></div>
                     <div className="kv compact">
@@ -766,7 +976,8 @@ export default function App() {
                 <div><div className="section-kicker">Event ingestion</div><h2>Telemetry simulation</h2><p className="muted">Send real telemetry events to the selected junction. Queue counts update only after backend confirmation.</p></div>
               </div>
               {!selectedId && <div className="panel empty">Select a junction.</div>}
-              {selectedId && (
+              {selectedId && loadingDetail && !detail && <DetailSkeleton label="Loading telemetry data" />}
+              {!(selectedId && loadingDetail && !detail) && selectedId && (
                 <div className="detail-grid">
                   <div className="panel">
                     <div className="panel-head"><h3>Send event</h3>{selected && <StatusBadge value={selected.controllerStatus} />}</div>
@@ -777,7 +988,7 @@ export default function App() {
                       <label><span>Event type</span><select value={telemetryEventType} onChange={(e) => setTelemetryEventType(e.target.value as TelemetryEventType)}><option value="VEHICLE_ARRIVED">VEHICLE_ARRIVED</option><option value="VEHICLE_CLEARED">VEHICLE_CLEARED</option></select></label>
                     </div>
                     <div className="inline-actions">
-                      <button className="btn btn-primary" disabled={telemetryBusy} onClick={() => void submitTelemetry()}>{telemetryBusy ? 'Submitting…' : 'Submit telemetry event'}</button>
+                      <button className="btn btn-primary" disabled={telemetryBusy} onClick={() => void submitTelemetry()}>{telemetryBusy ? 'Submitting...' : 'Submit telemetry event'}</button>
                       <button className="btn" disabled={telemetryBusy} onClick={() => void submitTelemetry('VEHICLE_ARRIVED', 'EMERGENCY', telemetryDirection)}><Siren size={14} />Emergency arrival</button>
                     </div>
                     {telemetryMsg && <div className={`banner ${telemetryMsg.tone === 'ok' ? 'banner-ok' : 'banner-error'}`}>{telemetryMsg.text}</div>}
@@ -817,14 +1028,19 @@ export default function App() {
                     <button className="btn btn-primary" disabled={auditBusy} onClick={() => void loadAudit(true)}>Apply filters</button>
                     <button className="btn" disabled={auditBusy || auditOffset === 0} onClick={() => { const next = Math.max(0, auditOffset - Number(auditLimit || 25)); setAuditOffset(next); setTimeout(() => void loadAudit(false), 0); }}>Prev</button>
                     <button className="btn" disabled={auditBusy || (auditOffset + Number(auditLimit || 25)) >= auditTotal} onClick={() => { const next = auditOffset + Number(auditLimit || 25); setAuditOffset(next); setTimeout(() => void loadAudit(false), 0); }}>Next</button>
-                    <span className="muted">Total: {auditTotal} · Offset: {auditOffset}</span>
+                    <span className="muted">Total: {auditTotal} &middot; Offset: {auditOffset}</span>
                   </div>
                   {auditError && <div className="banner banner-error">{auditError}</div>}
                   <div className="table-wrap">
                     <table className="data-table">
                       <thead><tr><th>Time</th><th>Junction</th><th>Event</th><th>Description</th><th>Metadata</th></tr></thead>
                       <tbody>
-                        {auditBusy && <tr><td colSpan={5} className="muted">Loading…</td></tr>}
+                        {auditBusy && auditRows.length === 0 && (
+                          <tr><td colSpan={5} style={{ padding: 0, border: 0 }}>
+                            <AuditSkeleton />
+                          </td></tr>
+                        )}
+                        {auditBusy && auditRows.length > 0 && <tr><td colSpan={5} className="muted">Refreshing...</td></tr>}
                         {!auditBusy && auditRows.length === 0 && <tr><td colSpan={5} className="muted">No audit records.</td></tr>}
                         {!auditBusy && auditRows.map((row) => (
                           <tr key={row.id}>
@@ -849,7 +1065,7 @@ export default function App() {
               <div className="panel">
                 <div className="kv">
                   <div><span className="meta-label">Frontend API base URL</span><div className="mono">{(import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api (Vite proxy to localhost:4000)'}</div></div>
-                  <div><span className="meta-label">Realtime transport</span><div>Server-Sent Events (SSE) · <span className="mono">/api/events/stream</span></div></div>
+                  <div><span className="meta-label">Realtime transport</span><div>Server-Sent Events (SSE) <span className="mono">/api/events/stream</span></div></div>
                   <div><span className="meta-label">SSE status</span><div><StatusBadge value={sseStatus} /> {lastEventAt ? `Last event ${fmtTime(lastEventAt)}` : 'No events received yet'}</div></div>
                   <div><span className="meta-label">Polling fallback</span><div>{sseStatus === 'CONNECTED' && connection === 'connected' ? 'Inactive while SSE is connected' : `Active every ${POLL_FALLBACK_INTERVAL_MS / 1000}s until SSE reconnects`}</div></div>
                   <div><span className="meta-label">Backend health endpoint</span><div className="mono">/api/health</div></div>

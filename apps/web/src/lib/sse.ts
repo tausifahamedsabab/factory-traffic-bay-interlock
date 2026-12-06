@@ -20,10 +20,17 @@ export interface RealtimeSseClientOptions {
   /** Injectable timer hooks; defaults to globalThis timers. */
   setTimeoutFn?: (handler: () => void, timeoutMs: number) => number;
   clearTimeoutFn?: (handle: number) => void;
+  setIntervalFn?: (handler: () => void, timeoutMs: number) => number;
+  clearIntervalFn?: (handle: number) => void;
+  nowFn?: () => number;
+  /** Mark the connection stale when no SSE frame is seen for this long. */
+  staleAfterMs?: number;
 }
 
 const EVENT_SOURCE_CLOSED = 2;
 const MAX_SEEN_EVENT_IDS = 200;
+const DEFAULT_STALE_AFTER_MS = 30_000;
+const WATCHDOG_INTERVAL_MS = 5_000;
 const NAMED_EVENTS = [
   'system.connected',
   'system.resync_required',
@@ -62,13 +69,23 @@ export class RealtimeSseClient {
   private readonly eventSourceFactory: (url: string) => EventSource;
   private readonly setTimeoutFn: (handler: () => void, timeoutMs: number) => number;
   private readonly clearTimeoutFn: (handle: number) => void;
+  private readonly setIntervalFn: (handler: () => void, timeoutMs: number) => number;
+  private readonly clearIntervalFn: (handle: number) => void;
+  private readonly nowFn: () => number;
+  private readonly staleAfterMs: number;
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
+  private watchdogTimer: number | null = null;
+  private lastSeenAt = 0;
 
   constructor(options: RealtimeSseClientOptions = {}) {
     this.eventSourceFactory = options.eventSourceFactory ?? ((url) => new EventSource(url));
     this.setTimeoutFn = options.setTimeoutFn ?? ((handler, timeoutMs) => globalThis.setTimeout(handler, timeoutMs) as unknown as number);
     this.clearTimeoutFn = options.clearTimeoutFn ?? ((handle) => globalThis.clearTimeout(handle));
+    this.setIntervalFn = options.setIntervalFn ?? ((handler, timeoutMs) => globalThis.setInterval(handler, timeoutMs) as unknown as number);
+    this.clearIntervalFn = options.clearIntervalFn ?? ((handle) => globalThis.clearInterval(handle));
+    this.nowFn = options.nowFn ?? (() => Date.now());
+    this.staleAfterMs = options.staleAfterMs ?? DEFAULT_STALE_AFTER_MS;
   }
 
   connect(junctionId?: string) {
@@ -96,8 +113,11 @@ export class RealtimeSseClient {
     this.setStatus('RECONNECTING');
     const source = this.eventSourceFactory(url);
     this.source = source;
+    this.lastSeenAt = this.nowFn();
+    this.startWatchdog();
 
     source.onopen = () => {
+      this.lastSeenAt = this.nowFn();
       this.reconnectDelayMs = 1000;
       this.setStatus('CONNECTED');
     };
@@ -105,8 +125,11 @@ export class RealtimeSseClient {
     source.onerror = () => {
       if (this.manuallyClosed) return;
       this.setStatus('RECONNECTING');
-      // Native EventSource auto-reconnects unless it has fully closed; enforce a fallback.
-      if (source.readyState === EVENT_SOURCE_CLOSED) {
+      // Force a clean reconnect. Some environments keep EventSource in a half-open
+      // state after server loss (proxy/network hang), which would otherwise leave
+      // the UI showing CONNECTED/stale with no recovery.
+      if (source.readyState === EVENT_SOURCE_CLOSED || this.source === source) {
+        this.cleanupSource();
         this.scheduleReconnect();
       }
     };
@@ -114,6 +137,7 @@ export class RealtimeSseClient {
     const handler = (evt: MessageEvent) => {
       try {
         const data = JSON.parse(evt.data) as SseEnvelope;
+        this.lastSeenAt = this.nowFn();
         const eventId = data?.event_id || evt.lastEventId;
         if (eventId) {
           if (this.seenEventIds.has(eventId)) return;
@@ -148,7 +172,27 @@ export class RealtimeSseClient {
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 10000);
   }
 
+  private startWatchdog() {
+    if (this.watchdogTimer !== null) return;
+    this.watchdogTimer = this.setIntervalFn(() => {
+      if (this.manuallyClosed || !this.source) return;
+      if (this.nowFn() - this.lastSeenAt <= this.staleAfterMs) return;
+      // No frame (including server heartbeats) seen recently: treat as disconnected.
+      this.setStatus('RECONNECTING');
+      this.cleanupSource();
+      this.scheduleReconnect();
+    }, Math.min(WATCHDOG_INTERVAL_MS, this.staleAfterMs));
+  }
+
+  private stopWatchdog() {
+    if (this.watchdogTimer !== null) {
+      this.clearIntervalFn(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
   private cleanupSource() {
+    this.stopWatchdog();
     if (this.source) {
       this.source.onopen = null;
       this.source.onerror = null;
