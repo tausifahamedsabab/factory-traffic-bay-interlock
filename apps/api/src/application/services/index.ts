@@ -4,3 +4,4 @@ export * from './recovery.service.js';
 export * from './telemetry.service.js';
 export * from './junction-scheduler.service.js';
 export * from './controller.service.js';
+export * from './operator-control.service.js';

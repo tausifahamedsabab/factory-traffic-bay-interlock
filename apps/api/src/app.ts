@@ -17,6 +17,8 @@ import { JunctionSchedulerService } from './application/services/junction-schedu
 import { JunctionLock } from './application/services/junction-lock.js';
 import { ControllerService } from './application/services/controller.service.js';
 import { SimulatedControllerAdapter } from './infrastructure/controller/controller-adapter.js';
+import { OperatorRepository } from './infrastructure/repositories/operator.repository.js';
+import { OperatorControlService } from './application/services/operator-control.service.js';
 
 export interface CreateAppOptions {
   db?: SqliteDatabase;
@@ -41,6 +43,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const telemetryRepository = new TelemetryRepository(db);
   const schedulerRepository = new SchedulerRepository(db);
   const controllerCommandRepository = new ControllerCommandRepository(db);
+  const operatorRepository = new OperatorRepository(db);
   const lock = new JunctionLock();
   const adapter = new SimulatedControllerAdapter();
 
@@ -55,6 +58,15 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const schedulerService =
     options.schedulerService ??
     new JunctionSchedulerService(junctionRepository, schedulerRepository, auditLogRepository, lock);
+
+  const operatorControlService = new OperatorControlService(
+    junctionRepository,
+    auditLogRepository,
+    operatorRepository,
+    controllerCommandRepository,
+    schedulerRepository,
+    lock,
+  );
 
   const app = express();
 
@@ -75,7 +87,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
   app.use('/api', healthRouter);
   app.use('/api', createTelemetryRouter(telemetryService, schedulerService));
-  app.use('/api', createJunctionsRouter(telemetryService));
+  app.use('/api', createJunctionsRouter({ telemetryService, junctionRepository, auditLogRepository, operatorControlService }));
   app.use('/api', createControllerRouter(controllerService, junctionRepository));
 
   app.use((_req, res) => {

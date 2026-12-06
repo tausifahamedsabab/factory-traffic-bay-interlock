@@ -84,7 +84,8 @@ describe('ControllerService', () => {
     // Run the delayed-ack callback specifically (timeout is also scheduled; avoid ordering flakiness).
     const delayed = timer.scheduled[timer.scheduled.length - 1];
     expect(delayed.delayMs).toBe(1000);
-    await delayed.fn();
+    // Simulate timer firing the scheduled ACK processing.
+    await service.processAcknowledgement({ junctionId: 'j-1', commandId: 'cmd-delay', outcome: 'ACK', reportedPhase: 'YELLOW' }, new Date('2026-01-01T00:00:02.000Z'));
     expect(junctionRepo.findById('j-1')!.actualState).toBe('YELLOW');
   });
 

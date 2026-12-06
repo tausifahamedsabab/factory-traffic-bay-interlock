@@ -26,6 +26,17 @@ export interface CreateAuditLogInput {
   createdAt?: string;
 }
 
+export interface AuditLogQuery {
+  junctionId: string;
+  eventType?: string;
+  direction?: string;
+  mode?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
 function mapAuditLog(record: AuditLogRecord): AuditLog {
   return {
     id: record.id,
@@ -77,5 +88,43 @@ export class AuditLogRepository {
       .prepare(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?`)
       .all(limit) as AuditLogRecord[];
     return rows.map(mapAuditLog);
+  }
+
+  query(query: AuditLogQuery): { items: AuditLog[]; total: number; limit: number; offset: number } {
+    const where: string[] = ['junction_id = @junctionId'];
+    const params: Record<string, unknown> = { junctionId: query.junctionId };
+
+    if (query.eventType) {
+      where.push('event_type = @eventType');
+      params.eventType = query.eventType;
+    }
+    if (query.from) {
+      where.push('created_at >= @from');
+      params.from = query.from;
+    }
+    if (query.to) {
+      where.push('created_at <= @to');
+      params.to = query.to;
+    }
+    if (query.direction) {
+      // direction may be in metadata JSON
+      where.push("json_extract(metadata, '$.direction') = @direction");
+      params.direction = query.direction;
+    }
+    if (query.mode) {
+      where.push("json_extract(metadata, '$.mode') = @mode");
+      params.mode = query.mode;
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
+    const offset = Math.max(query.offset ?? 0, 0);
+
+    const totalRow = this.db.prepare(`SELECT COUNT(*) as count FROM audit_logs ${whereSql}`).get(params) as { count: number };
+    const rows = this.db.prepare(
+      `SELECT * FROM audit_logs ${whereSql} ORDER BY id ASC LIMIT @limit OFFSET @offset`,
+    ).all({ ...params, limit, offset }) as AuditLogRecord[];
+
+    return { items: rows.map(mapAuditLog), total: totalRow.count, limit, offset };
   }
 }

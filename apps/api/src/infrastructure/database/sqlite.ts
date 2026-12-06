@@ -124,6 +124,33 @@ export function applySchema(db: SqliteDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_controller_commands_junction_status
       ON controller_commands (junction_id, status, created_at);
 
+    CREATE TABLE IF NOT EXISTS operator_requests (
+      request_id TEXT PRIMARY KEY,
+      junction_id TEXT NOT NULL,
+      command TEXT NOT NULL,
+      operator_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      direction TEXT NULL CHECK (direction IN ('NORTH','SOUTH','EAST','WEST') OR direction IS NULL),
+      duration_seconds INTEGER NULL,
+      status TEXT NOT NULL,
+      response_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS manual_overrides (
+      junction_id TEXT PRIMARY KEY,
+      direction TEXT NOT NULL CHECK (direction IN ('NORTH','SOUTH','EAST','WEST')),
+      operator_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (junction_id) REFERENCES junctions(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_timestamp
       ON vehicle_events (junction_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_vehicle_events_junction_sequence

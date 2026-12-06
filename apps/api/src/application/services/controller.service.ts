@@ -10,7 +10,7 @@ import type { ControllerAdapter } from '../../infrastructure/controller/controll
 import { JunctionLock } from './junction-lock.js';
 
 export interface Timer {
-  schedule(fn: () => void | Promise<void>, delayMs: number): unknown;
+  schedule(fn: () => void | Promise<unknown>, delayMs: number): unknown;
 }
 
 export const realTimer: Timer = {
@@ -123,7 +123,7 @@ export class ControllerService {
       this.junctionRepository.updateControllerStatus(input.junctionId, 'ONLINE', now.toISOString());
 
       // schedule timeout check (non-blocking)
-      this.timer.schedule(() => this.processTimeout(commandId, new Date()).catch(() => undefined), this.timeoutMs);
+      this.timer.schedule(() => { void this.processTimeout(commandId, new Date()).catch(() => undefined); }, this.timeoutMs);
 
       return { command: this.commandRepository.findById(commandId)!, junction: this.requireJunction(input.junctionId), message: 'Command sent; awaiting acknowledgement.' };
     });
@@ -132,7 +132,7 @@ export class ControllerService {
   async processAcknowledgement(input: AckInput, now: Date = new Date()): Promise<CommandProcessResult> {
     if (input.outcome === 'DELAYED_ACK') {
       const delayMs = Math.max(0, input.delayMs ?? 0);
-      this.timer.schedule(() => this.processAcknowledgement({ ...input, outcome: 'ACK', delayMs: undefined }, new Date()).catch(() => undefined), delayMs);
+      this.timer.schedule(() => { void this.processAcknowledgement({ ...input, outcome: 'ACK', delayMs: undefined }, new Date()).catch(() => undefined); }, delayMs);
       const cmd = this.commandRepository.findById(input.commandId);
       const junction = this.requireJunction(input.junctionId);
       if (!cmd) throw new DomainError('INVALID_JUNCTION_STATE', `Unknown command ${input.commandId}.`, { commandId: input.commandId });
